@@ -1,0 +1,701 @@
+<title>What the Dog Saw</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Source+Sans+3:wght@400;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a lidar map on the left as the instrument, a reading panel on the right, the dog's days as a strip below. */
+:root {
+  --paper: #f3f5f4; --panel: #ffffff; --ink: #1d2a2e; --muted: #5d6c70; --line: #d5dddc;
+  --wall: #2a3a3f; --floor: #fbfcfb; --seen: #0f7a6c; --stale: #b4532a; --hit: #c77700; --sel: #1f5fbf;
+  --chip: #e6eeec;
+  --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --body: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #111819; --panel: #172123; --ink: #e3ecea; --muted: #93a5a6; --line: #2b3a3c;
+  --wall: #c9d6d4; --floor: #1b2628; --seen: #33b8a4; --stale: #e07a4d; --hit: #f0a531; --sel: #6aa2ff;
+  --chip: #213033; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --paper: #111819; --panel: #172123; --ink: #e3ecea; --muted: #93a5a6; --line: #2b3a3c;
+  --wall: #c9d6d4; --floor: #1b2628; --seen: #33b8a4; --stale: #e07a4d; --hit: #f0a531; --sel: #6aa2ff;
+  --chip: #213033; color-scheme: dark }
+* { box-sizing: border-box }
+body { background: var(--paper); color: var(--ink); font: 15px/1.45 var(--body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 18px 40px }
+header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 24px; max-width: 1400px; margin: 0 auto 14px }
+h1 { font: 800 28px/1.05 var(--display); letter-spacing: -0.01em; margin: 0; text-wrap: balance }
+.sub { color: var(--muted); max-width: 70ch; margin: 4px 0 0 }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel) }
+.seg button { font: 600 13px var(--body); border: 0; background: transparent; color: var(--muted); padding: 7px 12px; cursor: pointer }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper) }
+button:focus-visible, input:focus-visible, textarea:focus-visible, canvas:focus-visible { outline: 2px solid var(--sel); outline-offset: 2px }
+main { max-width: 1400px; margin: 0 auto; display: grid; align-items: start; grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); gap: 16px }
+@media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr) } }
+.mapbox { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; min-width: 0 }
+#map { width: 100%; display: block; cursor: crosshair; touch-action: manipulation }
+#map { touch-action: none }
+.pickrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px }
+.pickrow label { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px }
+.looking { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; margin-top: 10px }
+.looking button { border: 0; padding: 0; background: none; cursor: pointer; text-align: left; color: var(--muted); font: 10px var(--mono) }
+.cardhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 6px }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font: 12px var(--mono); color: var(--muted); padding: 6px 2px 0 }
+.legend i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; vertical-align: -1px; margin-right: 5px }
+.side { display: flex; flex-direction: column; gap: 12px; min-width: 0 }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; min-width: 0 }
+.tabs { display: flex; gap: 4px; margin-bottom: 10px }
+.tabs button { font: 700 13px var(--display); letter-spacing: .03em; text-transform: uppercase; background: none; border: 0;
+  border-bottom: 2px solid transparent; color: var(--muted); padding: 4px 8px; cursor: pointer }
+.tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--seen) }
+.row { display: flex; gap: 8px }
+input[type=text], textarea { flex: 1; min-width: 0; font: 15px var(--body); color: var(--ink); background: var(--paper);
+  border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px }
+textarea { resize: vertical; min-height: 58px }
+.btn { font: 600 14px var(--body); background: var(--ink); color: var(--paper); border: 0; border-radius: 7px; padding: 8px 14px; cursor: pointer }
+.btn.ghost { background: var(--chip); color: var(--ink) }
+.btn:disabled { opacity: .5; cursor: default }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px }
+.chip { font: 13px var(--body); background: var(--chip); color: var(--ink); border: 0; border-radius: 999px; padding: 3px 10px; cursor: pointer }
+.chip.pic { font: 12px var(--mono); padding: 1px 7px; border-radius: 5px; vertical-align: 1px }
+.note { color: var(--muted); font-size: 13px }
+.out { margin-top: 10px; min-height: 1.4em }
+#answer { white-space: pre-wrap }
+.kv { font: 12px var(--mono); color: var(--muted) }
+.stat { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 8px 0 }
+.stat div { background: var(--paper); border-radius: 7px; padding: 6px 8px }
+.stat b { display: block; font: 700 18px var(--display); font-variant-numeric: tabular-nums }
+.stat span { font-size: 12px; color: var(--muted) }
+.bars { display: grid; grid-template-columns: max-content 1fr max-content; gap: 3px 8px; align-items: center; font-size: 13px; margin-top: 6px }
+.bars .b { height: 8px; background: var(--seen); border-radius: 3px; opacity: .8 }
+.bars .n { font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums }
+.passes { max-height: 210px; overflow: auto; font-size: 13px; margin-top: 8px; border-top: 1px solid var(--line) }
+.passes div { padding: 4px 0; border-bottom: 1px solid var(--line); cursor: pointer }
+.passes div:hover { color: var(--sel) }
+.passes .gap { color: var(--stale); cursor: default }
+.pic { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 7px; overflow: hidden; background-color: #333;
+  background-repeat: no-repeat; background-size: 800% 800%; max-width: 100% }
+.pic .mk { position: absolute; top: 0; width: 2px; height: 16px; background: var(--hit); box-shadow: 0 0 0 4px transparent }
+.pic .mk:hover { z-index: 2 }
+.pic .mk span { position: absolute; top: 14px; left: 3px; font: 11px var(--mono); color: #fff; background: rgba(0,0,0,.55); padding: 0 4px; border-radius: 3px; white-space: nowrap; display: none }
+.pic .mk:hover span, .pic:hover .mk.on span { display: block }
+.pic .spotline { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px dashed #fff; mix-blend-mode: difference }
+.pic .tag { position: absolute; left: 6px; bottom: 6px; font: 11px var(--mono); color: #fff; background: rgba(0,0,0,.6); padding: 1px 6px; border-radius: 4px }
+.objs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px }
+.objs span { font-size: 12px; background: var(--chip); padding: 1px 7px; border-radius: 4px }
+.objs span.m { background: var(--hit); color: #fff }
+.timebox { max-width: 1400px; margin: 16px auto 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px }
+.timehead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px }
+.timehead h2, .galhead h2 { font: 700 14px var(--display); text-transform: uppercase; letter-spacing: .05em; margin: 0 }
+#tl { width: 100%; display: block; margin-top: 6px; cursor: pointer }
+.gal { max-width: 1400px; margin: 16px auto 0 }
+.galhead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px }
+.grid button { border: 0; padding: 0; background: none; cursor: pointer; text-align: left; color: var(--ink) }
+.grid button .pic { border: 2px solid transparent }
+.grid button[aria-current="true"] .pic { border-color: var(--sel) }
+.grid small { font: 11px var(--mono); color: var(--muted) }
+details { margin: 18px auto 0; max-width: 1400px; color: var(--muted); font-size: 14px }
+details p { max-width: 80ch }
+summary { cursor: pointer; font-weight: 600; color: var(--ink) }
+#loading { padding: 40px; text-align: center; color: var(--muted) }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto } }
+</style>
+
+<header>
+  <div>
+    <h1>What the Dog Saw</h1>
+    <p class="sub">The Go2's picture memory from Fri 10-23 to Tue 10-27: 2,230 pictures, where it stood, and what the vision model said about each one. Place a camera on the map and aim it to find every picture of that view, or ask Claude.</p>
+  </div>
+  <div class="seg" role="group" aria-label="Which memory">
+    <button id="m-real" aria-pressed="true">Real memory</button>
+    <button id="m-plant" aria-pressed="false">Planted test run</button>
+  </div>
+</header>
+
+<div id="loading">Loading pictures and map…</div>
+<main id="app" hidden>
+  <div class="mapbox">
+    <canvas id="map" tabindex="0" aria-label="Lab map. Click a spot to see which pictures could have seen it."></canvas>
+    <div class="legend" id="legend"></div>
+  </div>
+  <div class="side">
+    <div class="card">
+      <div class="tabs" role="tablist">
+        <button role="tab" id="tab-ask" aria-selected="true">Ask</button>
+        <button role="tab" id="tab-search" aria-selected="false">Search</button>
+        <button role="tab" id="tab-spot" aria-selected="false">Camera</button>
+      </div>
+      <section id="p-ask">
+        <div class="row"><textarea id="q" aria-label="Question for the memory"></textarea></div>
+        <div class="row" style="margin-top:8px"><button class="btn" id="ask">Ask</button><button class="btn ghost" id="stop" hidden>Stop</button></div>
+        <div class="chips" id="askex"></div>
+        <div class="note" id="askstatus"></div>
+        <div class="looking" id="looking"></div>
+        <div class="out" id="answer"></div>
+      </section>
+      <section id="p-search" hidden>
+        <form class="row" id="sform"><input type="text" id="s" placeholder="e.g. backpack, white shirt, printer" aria-label="Search descriptions"><button class="btn">Search</button></form>
+        <div class="chips" id="sex"></div>
+        <div id="sout" class="out"></div>
+      </section>
+      <section id="p-spot" hidden>
+        <div class="pickrow">
+          <span class="note">Click the map to put the camera there. Drag the blue arc behind it to aim, or drag the camera to move it.</span>
+          <label for="range">reach <input type="range" id="range" min="1.5" max="6" step="0.5" value="3.5"> <span id="rangev" class="kv">3.5 m</span></label>
+        </div>
+        <div class="chips" id="placechips"></div>
+        <div id="spotout" class="out note">Click the map to place the camera, or pick a place to see every picture that could see it.</div>
+      </section>
+    </div>
+    <div class="card" id="piccard"></div>
+  </div>
+</main>
+
+<section class="timebox" id="timebox" hidden>
+  <div class="timehead">
+    <h2>The dog's days</h2>
+    <div class="row">
+      <button class="btn ghost" id="prev" aria-label="Previous picture">◀</button>
+      <button class="btn ghost" id="play">Play</button>
+      <button class="btn ghost" id="next" aria-label="Next picture">▶</button>
+    </div>
+  </div>
+  <canvas id="tl" aria-label="Timeline of pictures by day"></canvas>
+  <div class="note" id="tlnote">Each tick is a picture. Click one, or use the arrow keys.</div>
+</section>
+
+<section class="gal" id="gal" hidden>
+  <div class="galhead"><h2 id="galtitle">Pictures</h2><span class="note" id="galnote"></span></div>
+  <div class="grid" id="grid"></div>
+</section>
+
+<details id="about" hidden>
+  <summary>How this works</summary>
+  <p>Each picture is a 640×360 frame the dog saved every 0.3 m or 20° of turning while walking, or a photo it took on purpose. Qwen3.6-35B described each one: a summary, objects with their colour and how far across the picture they are, and people. Poses come from the dog's lidar localization on the map saved Fri 10-23 15:15.</p>
+  <p>"Could have seen" uses the visibility model from experiment 1: the spot is inside a 90° wedge (the 79° lens plus a margin for heading error), within 6 m, and no wall or furniture on the lidar map lies between. Checked against direct yes/no questions to the 35B it scores F1 0.65. The map's staleness colours show, for the moment you are looking at, how long ago each spot was last in view.</p>
+  <p>The planted test run swaps in 281 edited copies of real frames with an orange cone, a basketball and a purple exercise ball composited at known spots (cone Fri–Sat, basketball Sat only, exercise ball Fri only), and the 35B's descriptions of those edited frames.</p>
+  <p>Ask sends your question to Claude on your own account in two steps. First it searches with tools that read this page's data: the descriptions' words, what was in view at a spot, what looked at a view, and one picture's full description. Then it is shown up to eight of the pictures it picked, at 480×270, and answers from what it sees.</p>
+</details>
+
+<script>
+(async function () {
+const $ = (id) => document.getElementById(id);
+const TZ = "America/Los_Angeles";
+const D = await fetch("data.json").then((r) => r.json());
+const VISB = Uint8Array.from(atob((await fetch("vis.txt").then((r) => r.text())).trim()), (c) => c.charCodeAt(0));
+const N = D.pics.length, P = D.pics;
+const fmtDay = new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short", month: "2-digit", day: "2-digit" });
+const fmtHM = new Intl.DateTimeFormat("en-US", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hour12: false });
+const dayOf = (t) => fmtDay.format(new Date(t * 1000));
+const hm = (t) => fmtHM.format(new Date(t * 1000));
+const when = (t) => dayOf(t).split(",")[0] + " " + hm(t);
+const nice = (s) => s.replace(/_/g, " ");
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const ago = (s) => s < 90 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60) + " min" : s < 172800 ? (s / 3600).toFixed(1) + " h" : Math.round(s / 86400) + " days";
+
+// ---- visibility lists ----
+const bitsToList = (bytes, off, n) => { const out = []; for (let i = 0; i < n; i++) if (bytes[off + (i >> 3)] >> (i & 7) & 1) out.push(i); return out; };
+const GP = D.grid.pts.map((p, k) => ({ x: p[0], y: p[1], list: bitsToList(VISB, k * D.grid.nbytes, N) }));
+const PL = Object.entries(D.places).map(([id, p]) => {
+  const b = Uint8Array.from(atob(p.vis), (c) => c.charCodeAt(0));
+  return { id, x: p.x, y: p.y, list: bitsToList(b, 0, N) };
+});
+const idIndex = new Map(P.map((p, i) => [p.id, i]));
+
+// ---- days ----
+const days = [];
+P.forEach((p, i) => { const d = dayOf(p.t); let g = days[days.length - 1]; if (!g || g.d !== d) { g = { d, a: i, b: i }; days.push(g); } g.b = i; });
+const dayIdx = (i) => days.findIndex((g) => i >= g.a && i <= g.b);
+
+// ---- planted run ----
+const PF = new Map(D.planted.frames.map((f) => [f.i, f]));
+const PLANTS = D.planted.spec.plants;
+let mode = "real";
+const desc = (i) => (mode === "plant" && PF.has(i)) ? PF.get(i) : P[i];
+const textOf = (i) => { const d = desc(i); return (d.s + " | " + d.o.map((o) => o[1] + " " + o[0] + " on " + o[2]).join("; ") + " | " + d.pn + " | " + d.st.join("; ")).toLowerCase(); };
+function bigRef(i) { if (mode === "plant" && PF.has(i)) { const k = PF.get(i).k; return { src: "s/Lp" + Math.floor(k / 16) + ".jpg", k }; } return { src: "s/L" + Math.floor(i / 16) + ".jpg", k: i }; }
+function thumb(el, i, big) {
+  if (big) { const { src, k } = bigRef(i), j = k % 16; el.style.backgroundImage = `url(${src})`; el.style.backgroundSize = "400% 400%";
+    el.style.backgroundPosition = `${(j % 4) / 3 * 100}% ${Math.floor(j / 4) / 3 * 100}%`; return; }
+  let sheet, k;
+  if (mode === "plant" && PF.has(i)) { k = PF.get(i).k; sheet = "s/p" + Math.floor(k / 64) + ".jpg"; }
+  else { k = i; sheet = "s/m" + Math.floor(k / 64) + ".jpg"; }
+  const c = k % 64, col = c % 8, row = Math.floor(c / 8);
+  el.style.backgroundImage = `url(${sheet})`;
+  el.style.backgroundPosition = `${col / 7 * 100}% ${row / 7 * 100}%`;
+}
+
+// ---- geometry ----
+const wrap = (a) => ((a + 540) % 360) - 180;
+const bearing = (i, across) => P[i].h + (0.5 - across) * D.model.cam_hfov;
+function acrossOf(i, x, y) { const off = wrap(Math.atan2(y - P[i].y, x - P[i].x) * 180 / Math.PI - P[i].h); return { off, across: 0.5 - off / D.model.cam_hfov, d: Math.hypot(x - P[i].x, y - P[i].y) }; }
+function nearestPlace(x, y) { let best = null; for (const p of PL) { const d = Math.hypot(p.x - x, p.y - y); if (!best || d < best.d) best = { id: p.id, d }; } return best; }
+
+// ---- map drawing ----
+const M = D.map, ROT = 44 * Math.PI / 180, cosR = Math.cos(ROT), sinR = Math.sin(ROT);
+const toPix = (x, y) => [(x - M.origin[0]) / M.res, M.h - (y - M.origin[1]) / M.res];
+const rotP = (c, r) => { const dc = c - M.w / 2, dr = r - M.h / 2; return [dc * cosR + dr * sinR, -dc * sinR + dr * cosR]; };
+let ext = { x0: 1e9, x1: -1e9, y0: 1e9, y1: -1e9 };
+for (const g of GP) { const [u, v] = rotP(...toPix(g.x, g.y)); ext.x0 = Math.min(ext.x0, u); ext.x1 = Math.max(ext.x1, u); ext.y0 = Math.min(ext.y0, v); ext.y1 = Math.max(ext.y1, v); }
+const PAD = 14; ext.x0 -= PAD; ext.x1 += PAD; ext.y0 -= PAD; ext.y1 += PAD;
+const cv = $("map"), ctx = cv.getContext("2d");
+let S = 1, DPR = 1;
+const W2S = (x, y) => { const [u, v] = rotP(...toPix(x, y)); return [(u - ext.x0) * S, (v - ext.y0) * S]; };
+function S2W(sx, sy) {
+  const u = sx / S + ext.x0, v = sy / S + ext.y0;
+  const dc = u * cosR - v * sinR, dr = u * sinR + v * cosR;
+  const c = dc + M.w / 2, r = dr + M.h / 2;
+  return [c * M.res + M.origin[0], (M.h - r) * M.res + M.origin[1]];
+}
+const mapImg = new Image(); mapImg.src = "map.png"; await mapImg.decode();
+let tinted = null;
+function tintMap() {
+  const c = document.createElement("canvas"); c.width = M.w; c.height = M.h;
+  const x = c.getContext("2d"); x.drawImage(mapImg, 0, 0);
+  const im = x.getImageData(0, 0, M.w, M.h), d = im.data;
+  const hex = (h) => { const n = parseInt(h.replace("#", ""), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
+  const wall = hex(css("--wall")), floor = hex(css("--floor"));
+  for (let k = 0; k < d.length; k += 4) {
+    const v = d[k];
+    if (v < 100) { d[k] = wall[0]; d[k + 1] = wall[1]; d[k + 2] = wall[2]; d[k + 3] = 255; }
+    else if (v > 240) { d[k] = floor[0]; d[k + 1] = floor[1]; d[k + 2] = floor[2]; d[k + 3] = 255; }
+    else d[k + 3] = 0;
+  }
+  x.putImageData(im, 0, 0); tinted = c;
+}
+
+// ---- state ----
+let sel = 0, focus = null, hits = null, est = null, preview = null, pick = "spot";
+function lastSeenAge(list, k) { // seconds since the spot was last in view at picture k, or null
+  let lo = 0, hi = list.length - 1, j = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (list[m] <= k) { j = m; lo = m + 1; } else hi = m - 1; }
+  return j < 0 ? null : P[k].t - P[list[j]].t;
+}
+
+function drawMap() {
+  const w = cv.clientWidth; DPR = window.devicePixelRatio || 1;
+  S = w / (ext.x1 - ext.x0); const h = (ext.y1 - ext.y0) * S;
+  cv.width = Math.round(w * DPR); cv.height = Math.round(h * DPR); cv.style.height = h + "px";
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.clearRect(0, 0, w, h);
+  // map, and staleness at the selected moment drawn in the map's own frame
+  ctx.save(); ctx.translate((-ext.x0) * S, (-ext.y0) * S); ctx.rotate(-ROT); ctx.scale(S, S);
+  ctx.imageSmoothingEnabled = true; ctx.globalAlpha = 0.8; ctx.drawImage(tinted, -M.w / 2, -M.h / 2); ctx.globalAlpha = 1;
+  const seen = css("--seen"), stale = css("--stale"), cell = D.grid.step / M.res;
+  for (const g of GP) {
+    const a = lastSeenAge(g.list, sel), [c, r] = toPix(g.x, g.y);
+    let col, al;
+    if (a === null || a > 86400) { col = stale; al = 0.2; }
+    else if (a < 60) { col = seen; al = 0.5; } else if (a < 600) { col = seen; al = 0.33; }
+    else if (a < 3600) { col = seen; al = 0.18; } else { col = stale; al = 0.08; }
+    ctx.globalAlpha = al; ctx.fillStyle = col; ctx.fillRect(c - M.w / 2 - cell / 2, r - M.h / 2 - cell / 2, cell, cell);
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+  // the day's path
+  const di = dayIdx(sel), g = days[di];
+  ctx.strokeStyle = css("--muted"); ctx.globalAlpha = 0.35; ctx.lineWidth = 1; ctx.beginPath();
+  for (let i = g.a; i <= g.b; i++) { const [sx, sy] = W2S(P[i].x, P[i].y); if (i === g.a || P[i].t - P[i - 1].t > 90) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy); }
+  ctx.stroke(); ctx.globalAlpha = 1;
+  // search rays and estimate
+  if (hits && hits.rays.length) {
+    ctx.strokeStyle = css("--hit"); ctx.globalAlpha = Math.max(0.08, Math.min(0.45, 12 / hits.rays.length)); ctx.lineWidth = 1.2;
+    for (const r of hits.rays) { const [x0, y0] = W2S(P[r.i].x, P[r.i].y); const b = bearing(r.i, r.across) * Math.PI / 180;
+      const [x1, y1] = W2S(P[r.i].x + 5 * Math.cos(b), P[r.i].y + 5 * Math.sin(b)); ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); }
+    ctx.globalAlpha = 1;
+    if (est) { const [sx, sy] = W2S(est.x, est.y); ctx.strokeStyle = css("--hit"); ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(sx - 9, sy - 9); ctx.lineTo(sx + 9, sy + 9); ctx.moveTo(sx + 9, sy - 9); ctx.lineTo(sx - 9, sy + 9); ctx.stroke(); }
+  }
+  // planted truth
+  if (mode === "plant") for (const p of PLANTS) { const [sx, sy] = W2S(p.x, p.y);
+    ctx.strokeStyle = css("--hit"); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(sx, sy, 8, 0, 7); ctx.stroke();
+    ctx.fillStyle = css("--ink"); ctx.font = "600 11px " + css("--mono"); ctx.lineWidth = 3; ctx.strokeStyle = css("--panel"); ctx.strokeText(p.cutout.replace("_", " "), sx + 11, sy + 4); ctx.fillText(p.cutout.replace("_", " "), sx + 11, sy + 4); }
+  // places
+  ctx.font = "600 11px " + css("--body");
+  for (const p of PL) { const [sx, sy] = W2S(p.x, p.y);
+    ctx.fillStyle = css("--ink"); ctx.beginPath(); ctx.moveTo(sx, sy - 4); ctx.lineTo(sx + 4, sy); ctx.lineTo(sx, sy + 4); ctx.lineTo(sx - 4, sy); ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = css("--panel"); ctx.strokeText(nice(p.id), sx + 6, sy - 5); ctx.fillText(nice(p.id), sx + 6, sy - 5); }
+  // selected picture: view wedge and described objects
+  const q = P[sel], [qx, qy] = W2S(q.x, q.y), Rm = 4 / M.res * S;
+  const a0 = -(q.h + D.model.cam_hfov / 2) * Math.PI / 180 - ROT, a1 = -(q.h - D.model.cam_hfov / 2) * Math.PI / 180 - ROT;
+  ctx.fillStyle = css("--sel"); ctx.globalAlpha = (focus && focus.cone) || preview ? 0.05 : 0.14; ctx.beginPath(); ctx.moveTo(qx, qy); ctx.arc(qx, qy, Rm, a0, a1); ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 1; ctx.strokeStyle = css("--sel"); ctx.lineWidth = 1; ctx.stroke();
+  for (const o of desc(sel).o) { if (o[3] == null) continue; const b = bearing(sel, o[3]) * Math.PI / 180;
+    const [x1, y1] = W2S(q.x + 2.2 * Math.cos(b), q.y + 2.2 * Math.sin(b));
+    ctx.strokeStyle = css("--sel"); ctx.globalAlpha = 0.6; ctx.beginPath(); ctx.moveTo(qx, qy); ctx.lineTo(x1, y1); ctx.stroke(); ctx.globalAlpha = 1; }
+  ctx.fillStyle = css("--sel"); ctx.beginPath(); ctx.arc(qx, qy, 5, 0, 7); ctx.fill();
+  // focused view cone, or the one being dragged
+  const cn = preview || (focus && focus.cone);
+  if (cn) { const [cx, cy] = W2S(cn.x, cn.y), R = cn.range / M.res * S;
+    const b0 = -(cn.h + D.model.cam_hfov / 2) * Math.PI / 180 - ROT, b1 = -(cn.h - D.model.cam_hfov / 2) * Math.PI / 180 - ROT;
+    ctx.fillStyle = css("--ink"); ctx.globalAlpha = 0.1; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R, b0, b1); ctx.closePath(); ctx.fill();
+    ctx.globalAlpha = 1; ctx.setLineDash([6, 4]); ctx.strokeStyle = css("--ink"); ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]);
+    const back = -(cn.h * Math.PI / 180) - ROT + Math.PI;
+    ctx.strokeStyle = css("--sel"); ctx.lineWidth = 7; ctx.lineCap = "round"; ctx.globalAlpha = drag && drag.kind === "aim" ? 1 : 0.85;
+    ctx.beginPath(); ctx.arc(cx, cy, 24, back - 0.85, back + 0.85); ctx.stroke(); ctx.lineCap = "butt"; ctx.globalAlpha = 1;
+    ctx.fillStyle = css("--panel"); ctx.strokeStyle = css("--sel"); ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(cx + 24 * Math.cos(back), cy + 24 * Math.sin(back), 5, 0, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = css("--ink"); ctx.beginPath(); ctx.arc(cx, cy, 8, 0, 7); ctx.fill();
+    ctx.fillStyle = css("--panel"); ctx.beginPath(); ctx.arc(cx + 4 * Math.cos(back + Math.PI), cy + 4 * Math.sin(back + Math.PI), 2.5, 0, 7); ctx.fill();
+    if (preview) { const n = coneList(preview).list.length, tx = cx + 30, ty = cy - 30;
+      ctx.font = "600 12px " + css("--mono"); ctx.lineWidth = 4; ctx.strokeStyle = css("--panel"); ctx.strokeText(`${n} pictures`, tx, ty); ctx.fillStyle = css("--ink"); ctx.fillText(`${n} pictures`, tx, ty); } }
+  // focused spot
+  if (focus && !focus.cone && !preview) { const [sx, sy] = W2S(focus.x, focus.y); ctx.strokeStyle = css("--ink"); ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(sx, sy, 10, 0, 7); ctx.stroke(); ctx.beginPath(); ctx.moveTo(sx - 15, sy); ctx.lineTo(sx - 6, sy); ctx.moveTo(sx + 6, sy); ctx.lineTo(sx + 15, sy); ctx.moveTo(sx, sy - 15); ctx.lineTo(sx, sy - 6); ctx.moveTo(sx, sy + 6); ctx.lineTo(sx, sy + 15); ctx.stroke(); }
+}
+function legend() {
+  $("legend").innerHTML = `<span><i style="background:var(--seen);opacity:.75"></i>in view &lt;1 min ago</span><span><i style="background:var(--seen);opacity:.4"></i>&lt;1 h</span><span><i style="background:var(--stale);opacity:.45"></i>not in view for over a day or never</span><span><i style="background:var(--sel)"></i>selected picture and its view</span><span><i style="background:var(--ink);opacity:.5"></i>your camera (drag the arc to aim)</span>` + (hits ? `<span><i style="background:var(--hit)"></i>sight lines to matches${est ? ", × = where they cross" : ""}</span>` : "");
+}
+
+// ---- timeline ----
+const tl = $("tl"), tctx = tl.getContext("2d"), ROWH = 34, LABW = 64;
+function hl() { if (focus) return new Set(focus.list); if (hits) return new Set(hits.items.map((h) => h.i)); if (mode === "plant") return new Set(PF.keys()); return null; }
+function drawTL() {
+  const w = tl.clientWidth, h = days.length * ROWH + 18, dpr = window.devicePixelRatio || 1;
+  tl.width = Math.round(w * dpr); tl.height = Math.round(h * dpr); tl.style.height = h + "px"; tctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  tctx.clearRect(0, 0, w, h); const H = hl();
+  days.forEach((g, r) => {
+    const y = r * ROWH + 6, t0 = P[g.a].t - 120, t1 = P[g.b].t + 120, X = (t) => LABW + (t - t0) / (t1 - t0) * (w - LABW - 8);
+    tctx.fillStyle = css("--ink"); tctx.font = "600 12px " + css("--body"); tctx.fillText(g.d.replace(",", ""), 0, y + 15);
+    tctx.fillStyle = css("--muted"); tctx.font = "10px " + css("--mono");
+    for (let hr = Math.ceil(t0 / 1800) * 1800; hr < t1; hr += 1800) { const x = X(hr); tctx.globalAlpha = 0.25; tctx.fillRect(x, y, 1, 22); tctx.globalAlpha = 1; if (hr % 3600 === 0 || t1 - t0 < 5400) tctx.fillText(hm(hr), x + 2, y + 31); }
+    for (let i = g.a; i <= g.b; i++) { const x = X(P[i].t), on = H && H.has(i);
+      tctx.fillStyle = on ? css(!focus ? "--hit" : "--seen") : css("--muted"); tctx.globalAlpha = H ? (on ? 0.95 : 0.18) : 0.45;
+      tctx.fillRect(x, on ? y : y + 5, on ? 2 : 1, on ? 22 : 12); }
+    tctx.globalAlpha = 1;
+    if (sel >= g.a && sel <= g.b) { const x = X(P[sel].t); tctx.fillStyle = css("--sel"); tctx.fillRect(x - 1, y - 3, 3, 28); }
+    g._X = X; g._y = y;
+  });
+}
+tl.addEventListener("click", (e) => {
+  const r = tl.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const g = days[Math.min(days.length - 1, Math.max(0, Math.floor((y - 2) / ROWH)))];
+  let best = g.a, bd = 1e9; for (let i = g.a; i <= g.b; i++) { const d = Math.abs(g._X(P[i].t) - x); if (d < bd) { bd = d; best = i; } }
+  select(best);
+});
+
+// ---- picture card ----
+function picCard() {
+  const i = sel, d = desc(i), q = P[i], np = nearestPlace(q.x, q.y), planted = mode === "plant" && PF.has(i);
+  const words = hits ? hits.words : [];
+  let spot = "";
+  if (focus && !focus.cone) { const a = acrossOf(i, focus.x, focus.y); if (focus.list.includes(i) && a.across > -0.1 && a.across < 1.1) spot = `<div class="spotline" style="left:${Math.min(99, Math.max(0, a.across * 100))}%" title="the spot you picked"></div>`; }
+  const mk = d.o.filter((o) => o[3] != null).map((o) => `<div class="mk" style="left:${o[3] * 100}%" title="${esc(o[1] + " " + o[0])}"><span>${esc(o[0])}</span></div>`).join("");
+  $("piccard").innerHTML = `
+    <div class="pic" id="bigpic">${mk}${spot}<span class="tag">${when(q.t)} · ${q.src}${planted ? " · edited" : ""}</span></div>
+    <p style="margin:8px 0 4px">${esc(d.s)}</p>
+    <div class="objs">${d.o.map((o) => `<span class="${words.some((w) => (o[1] + " " + o[0]).toLowerCase().includes(w)) ? "m" : ""}">${esc(o[1])} ${esc(o[0])}${o[2] ? " · on " + esc(o[2]) : ""}</span>`).join("")}</div>
+    ${d.p ? `<p class="note" style="margin:6px 0 0">${d.p} ${d.p === 1 ? "person" : "people"}: ${esc(d.pn)}</p>` : ""}
+    ${d.st.length ? `<p class="note" style="margin:4px 0 0">${d.st.map(esc).join("; ")}</p>` : ""}
+    <div class="cardhead"><span class="kv">${q.id} · x ${q.x.toFixed(2)} y ${q.y.toFixed(2)} · facing ${Math.round(q.h)}° · ${np.d.toFixed(1)} m from ${nice(np.id)}</span><button class="chip" id="findview" title="Every picture that looked at what this one shows">Find this view</button></div>`;
+  thumb($("bigpic"), i, true);
+  $("findview").onclick = () => { const r = +$("range").value; focusView({ x: q.x, y: q.y, h: q.h, range: r }); tab("spot"); };
+}
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// ---- gallery ----
+function gallery(title, list, note) {
+  $("galtitle").textContent = title; $("galnote").textContent = note || "";
+  const g = $("grid"); g.innerHTML = "";
+  for (const i of list.slice(0, 48)) {
+    const b = document.createElement("button"); b.dataset.i = i; b.setAttribute("aria-current", i === sel);
+    b.innerHTML = `<div class="pic"></div><small>${when(P[i].t)}</small>`; thumb(b.firstChild, i);
+    b.onclick = () => select(i); g.appendChild(b);
+  }
+}
+let galList = [];
+function defaultGallery() { const g = days[dayIdx(sel)]; const a = Math.max(g.a, sel - 11); galList = []; for (let i = a; i < Math.min(g.b + 1, a + 24); i++) galList.push(i); gallery("Around this moment", galList, g.d); }
+
+// ---- select / render ----
+function select(i, keepGal) { sel = Math.max(0, Math.min(N - 1, i)); drawMap(); drawTL(); picCard();
+  if (!keepGal && !focus && !hits && mode !== "plant") defaultGallery(); else document.querySelectorAll("#grid button").forEach((b) => b.setAttribute("aria-current", +b.dataset.i === sel)); }
+function render() { drawMap(); drawTL(); picCard(); legend(); }
+
+// ---- spot ----
+const inCone = (c, x, y) => { const d = Math.hypot(x - c.x, y - c.y); return d <= c.range && d >= 0.3 && Math.abs(wrap(Math.atan2(y - c.y, x - c.x) * 180 / Math.PI - c.h)) <= D.model.cam_hfov / 2; };
+function coneList(c) { // pictures that saw at least 40% of the grid points inside the view cone
+  const reg = GP.filter((g) => inCone(c, g.x, g.y)), cnt = new Map();
+  for (const g of reg) for (const i of g.list) cnt.set(i, (cnt.get(i) || 0) + 1);
+  const need = Math.max(1, Math.ceil(0.4 * reg.length));
+  return { reg, list: [...cnt.entries()].filter(([, n]) => n >= need).map(([i]) => i).sort((a, b) => a - b) };
+}
+function objInCone(c, i, o) { const b = bearing(i, o[3]) * Math.PI / 180;
+  for (let d = 0.75; d <= 5; d += 0.5) if (inCone(c, P[i].x + d * Math.cos(b), P[i].y + d * Math.sin(b))) return true; return false; }
+function spotInfo(x, y, name, list, cone) {
+  const passes = []; let cur = null;
+  for (const i of list) { if (cur && P[i].t - P[cur.b].t < 180) { cur.b = i; cur.ids.push(i); } else { cur = { a: i, b: i, ids: [i] }; passes.push(cur); } }
+  const counts = new Map(); let nWith = 0;
+  for (const p of passes) { p.things = new Map();
+    for (const i of p.ids) { const a = acrossOf(i, x, y).across; let any = false;
+      for (const o of desc(i).o) if (o[3] != null && (cone ? objInCone(cone, i, o) : Math.abs(o[3] - a) <= 0.1)) { const k = (o[1] + " " + o[0]).trim(); p.things.set(k, (p.things.get(k) || 0) + 1); any = true; }
+      if (any) nWith++; }
+    for (const k of p.things.keys()) counts.set(k, (counts.get(k) || 0) + 1);
+  }
+  // out of view while the dog was active, per day
+  const gaps = [];
+  for (const g of days) { const inDay = list.filter((i) => i >= g.a && i <= g.b); let last = P[g.a].t;
+    for (const i of inDay.concat([null])) { const t = i === null ? P[g.b].t : P[i].t; if (t - last >= 600) gaps.push({ day: g.d, t0: last, t1: t, min: Math.round((t - last) / 60) }); if (i !== null) last = P[i].t; } }
+  return { x, y, name, list, passes, counts: [...counts.entries()].sort((a, b) => b[1] - a[1]), gaps, cone };
+}
+function focusView(c) { const { list } = coneList(c); focusSpot(c.x, c.y, null, list, c); }
+function focusSpot(x, y, name, list, cone) {
+  hits = null; est = null;
+  if (!list && !cone) { let best = null; for (const g of GP) { const d = Math.hypot(g.x - x, g.y - y); if (!best || d < best.d) best = { g, d }; } x = best.g.x; y = best.g.y; list = best.g.list; }
+  focus = spotInfo(x, y, name, list, cone);
+  const f = focus, np = nearestPlace(x, y);
+  const label = cone ? `view from ${x.toFixed(2)}, ${y.toFixed(2)} facing ${Math.round(((cone.h % 360) + 360) % 360)}°, ${cone.range} m deep (${np.d.toFixed(1)} m from ${nice(np.id)})`
+    : name ? nice(name) : `spot ${x.toFixed(2)}, ${y.toFixed(2)} (${np.d.toFixed(1)} m from ${nice(np.id)})`;
+  const last = f.list.length ? f.list[f.list.length - 1] : null;
+  const longest = f.gaps.reduce((m, g) => g.min > (m ? m.min : 0) ? g : m, null);
+  const top = f.counts.slice(0, 7), mx = top.length ? top[0][1] : 1;
+  const rows = [];
+  let gi = 0;
+  for (const p of f.passes) {
+    while (gi < f.gaps.length && f.gaps[gi].t1 <= P[p.a].t + 1) { const g = f.gaps[gi++]; rows.push(`<div class="gap">${dayOfShort(g.t0)} ${hm(g.t0)}–${hm(g.t1)} · out of view ${g.min} min</div>`); }
+    rows.push(`<div data-i="${p.a}"><b>${dayOfShort(P[p.a].t)} ${hm(P[p.a].t)}</b> · ${p.ids.length} pic${p.ids.length > 1 ? "s" : ""} · ${p.things.size ? esc([...p.things.keys()].slice(0, 4).join(", ")) : '<span class="note">nothing named there</span>'}</div>`);
+  }
+  while (gi < f.gaps.length) { const g = f.gaps[gi++]; rows.push(`<div class="gap">${dayOfShort(g.t0)} ${hm(g.t0)}–${hm(g.t1)} · out of view ${g.min} min</div>`); }
+  $("spotout").className = "out";
+  $("spotout").innerHTML = `<b>${esc(label)}</b>
+    <div class="stat"><div><b>${f.list.length}</b><span>${cone ? "pictures saw most of this view" : "pictures could see it"}</span></div><div><b>${f.passes.length}</b><span>separate visits</span></div><div><b>${longest ? longest.min + " min" : "–"}</b><span>longest out of view</span></div></div>
+    ${f.list.length ? `<div class="note">Last in view ${when(P[last].t)}. Named things ${cone ? "inside the view" : "at that spot"} (share of visits):</div>` : `<div class="note">No picture in these four days could have seen ${cone ? "most of this view" : "this spot"}. Memory can only say "unknown" here.</div>`}
+    <div class="bars">${top.map(([k, n]) => `<span>${esc(k)}</span><div class="b" style="width:${n / mx * 100}%"></div><span class="n">${n}/${f.passes.length}</span>`).join("")}</div>
+    <div class="passes">${rows.join("")}</div>
+    ${cone ? `<div class="chips"><button class="chip" id="pointq">What could see the camera's spot instead?</button></div>` : ""}`;
+  $("spotout").querySelectorAll(".passes div[data-i]").forEach((el) => el.onclick = () => select(+el.dataset.i, true));
+  if (cone) $("pointq").onclick = () => focusSpot(x, y, null, null);
+  galList = f.list.slice().reverse();
+  gallery(cone ? "Pictures of this view" : "Pictures that could see " + (name ? nice(name) : "this spot"), galList, f.list.length > 48 ? `newest 48 of ${f.list.length}` : `${f.list.length}`);
+  if (f.list.length) select(last, true); else render();
+  legend();
+}
+const dayOfShort = (t) => dayOf(t).split(",")[0];
+
+// ---- search ----
+function doSearch(q, show = true) {
+  const words = q.toLowerCase().split(/[\s,]+/).filter((w) => w.length > 1);
+  if (!words.length) return null;
+  const items = [], rays = [];
+  for (let i = 0; i < N; i++) { const t = textOf(i); if (!words.every((w) => t.includes(w))) continue;
+    const o = desc(i).o.find((o) => words.some((w) => (o[1] + " " + o[0]).toLowerCase().includes(w)) && o[3] != null);
+    items.push({ i, o }); if (o) rays.push({ i, across: o[3] }); }
+  const res = { q, words, items, rays };
+  if (show) { focus = null; hits = res; est = triangulate(rays);
+    const byDay = days.map((g) => [g.d, items.filter((h) => h.i >= g.a && h.i <= g.b).length]);
+    $("sout").innerHTML = items.length ? `<b>${items.length}</b> pictures mention “${esc(q)}”. ${byDay.map(([d, n]) => `${d.split(",")[0]} ${n}`).join(" · ")}.<br><span class="note">${rays.length} have a matching object with a position in the picture${est ? `; their sight lines cross near x ${est.x.toFixed(2)}, y ${est.y.toFixed(2)} (${est.d.toFixed(1)} m from ${nice(est.np)}, spread ${est.res.toFixed(2)} m)` : ""}.</span>`
+      : `Nothing in the descriptions mentions “${esc(q)}”. That only means the describer never named it. Click the map to check whether the spot you care about was in view.`;
+    galList = items.map((h) => h.i).reverse(); gallery(`Pictures mentioning “${q}”`, galList, items.length > 48 ? `newest 48 of ${items.length}` : "");
+    if (items.length) select(items[items.length - 1].i, true); else render(); legend(); }
+  return res;
+}
+function triangulate(rays) {
+  if (rays.length < 3) return null;
+  let a = 0, b = 0, c = 0, bx = 0, by = 0;
+  for (const r of rays) { const t = bearing(r.i, r.across) * Math.PI / 180, nx = -Math.sin(t), ny = Math.cos(t), px = P[r.i].x, py = P[r.i].y;
+    a += nx * nx; b += nx * ny; c += ny * ny; const k = nx * px + ny * py; bx += nx * k; by += ny * k; }
+  const det = a * c - b * b; if (Math.abs(det) < 1e-3 * rays.length * rays.length) return null;
+  const x = (c * bx - b * by) / det, y = (a * by - b * bx) / det;
+  let s = 0; for (const r of rays) { const t = bearing(r.i, r.across) * Math.PI / 180; s += ((x - P[r.i].x) * -Math.sin(t) + (y - P[r.i].y) * Math.cos(t)) ** 2; }
+  const np = nearestPlace(x, y);
+  return { x, y, res: Math.sqrt(s / rays.length), np: np.id, d: np.d };
+}
+
+// ---- tabs ----
+const TABS = ["ask", "search", "spot"];
+function tab(name) { for (const t of TABS) { $("tab-" + t).setAttribute("aria-selected", t === name); $("p-" + t).hidden = t !== name; } }
+TABS.forEach((t) => $("tab-" + t).onclick = () => tab(t));
+
+// ---- the camera: click places it, drag its body to move it, drag the arc behind it to aim ----
+$("range").oninput = () => { $("rangev").textContent = $("range").value + " m"; };
+$("range").onchange = () => { if (focus && focus.cone) focusView({ ...focus.cone, range: +$("range").value }); };
+let drag = null, lastH = null;
+const mid = GP.reduce((m, g) => [m[0] + g.x / GP.length, m[1] + g.y / GP.length], [0, 0]);
+const evP = (e) => { const r = cv.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top; return { sx, sy, w: S2W(sx, sy) }; };
+const camNow = () => preview || (focus && focus.cone) || null;
+function grabAt(p) { // "move" on the camera, "aim" on the arc behind it, else null
+  const c = camNow(); if (!c) return null;
+  const [cx, cy] = W2S(c.x, c.y), d = Math.hypot(p.sx - cx, p.sy - cy);
+  if (d <= 12) return "move";
+  const back = -(c.h * Math.PI / 180) - ROT + Math.PI, ang = Math.atan2(p.sy - cy, p.sx - cx);
+  const diff = Math.abs(((ang - back) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI);
+  return d >= 13 && d <= 40 && diff <= 1.3 ? "aim" : null;
+}
+cv.addEventListener("pointerdown", (e) => {
+  const p = evP(e); let kind = grabAt(p), c = camNow(), placed = false;
+  if (!kind) { c = { x: p.w[0], y: p.w[1], h: lastH ?? Math.atan2(mid[1] - p.w[1], mid[0] - p.w[0]) * 180 / Math.PI, range: +$("range").value }; kind = "move"; placed = true; }
+  drag = { kind, c: { ...c }, placed, moved: false }; preview = drag.c;
+  cv.setPointerCapture(e.pointerId); drawMap(); e.preventDefault();
+});
+cv.addEventListener("pointermove", (e) => {
+  const p = evP(e);
+  if (!drag) { const k = grabAt(p); cv.style.cursor = k === "aim" ? "grab" : k === "move" ? "move" : "crosshair"; return; }
+  const c = drag.c; drag.moved = true;
+  if (drag.kind === "move") { c.x = p.w[0]; c.y = p.w[1]; } else c.h = Math.atan2(c.y - p.w[1], c.x - p.w[0]) * 180 / Math.PI;
+  drawMap();
+});
+const endDrag = () => { if (!drag) return; const d = drag; drag = null; preview = null;
+  if (!d.moved && !d.placed) { drawMap(); return; }
+  lastH = d.c.h; focusView(d.c); tab("spot"); };
+cv.addEventListener("pointerup", endDrag); cv.addEventListener("pointercancel", endDrag);
+$("placechips").innerHTML = PL.slice().sort((a, b) => a.id.localeCompare(b.id)).map((p) => `<button class="chip" data-p="${p.id}">${nice(p.id)}</button>`).join("");
+$("placechips").querySelectorAll("button").forEach((b) => b.onclick = () => { const p = PL.find((p) => p.id === b.dataset.p); focusSpot(p.x, p.y, p.id, p.list); });
+
+// ---- search wiring ----
+$("sform").addEventListener("submit", (e) => { e.preventDefault(); doSearch($("s").value.trim()); });
+function searchExamples() {
+  const ex = mode === "plant" ? ["cone", "basketball", "purple", "exercise ball"] : ["backpack", "white shirt", "water cooler", "printer", "box"];
+  $("sex").innerHTML = ex.map((w) => `<button class="chip">${w}</button>`).join("");
+  $("sex").querySelectorAll("button").forEach((b) => b.onclick = () => { $("s").value = b.textContent; doSearch(b.textContent); });
+}
+
+// ---- mode ----
+function setMode(m) { mode = m; $("m-real").setAttribute("aria-pressed", m === "real"); $("m-plant").setAttribute("aria-pressed", m === "plant");
+  searchExamples(); askExamples();
+  if (hits) { doSearch(hits.q); return; }
+  if (m === "plant") { focus = null; const all = D.planted.frames.map((f) => f.i).sort((a, b) => a - b), step = Math.ceil(all.length / 48);
+    galList = all.filter((_, k) => k % step === 0); gallery("Edited pictures in the planted test run", galList, `every ${step}th of ${all.length}, Fri and Sat`);
+    $("spotout").className = "out note"; $("spotout").textContent = "Planted run: circles on the map mark where the cone, basketball and exercise ball were added. Place the camera near one, or search “cone”.";
+    select(all[0], true); legend(); return; }
+  if (focus) focusSpot(focus.x, focus.y, focus.name, focus.list, focus.cone); else { defaultGallery(); render(); } }
+$("m-real").onclick = () => setMode("real"); $("m-plant").onclick = () => setMode("plant");
+
+// ---- playback / keys ----
+let timer = null;
+$("play").onclick = () => { if (timer) { clearInterval(timer); timer = null; $("play").textContent = "Play"; return; }
+  $("play").textContent = "Pause"; timer = setInterval(() => { if (sel >= N - 1) { $("play").click(); return; } select(sel + 1, !!(focus || hits)); }, 140); };
+$("prev").onclick = () => select(sel - 1, !!(focus || hits)); $("next").onclick = () => select(sel + 1, !!(focus || hits));
+document.addEventListener("keydown", (e) => { if (/INPUT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  if (e.key === "ArrowRight") { select(sel + 1, !!(focus || hits)); e.preventDefault(); } if (e.key === "ArrowLeft") { select(sel - 1, !!(focus || hits)); e.preventDefault(); } });
+
+// ---- Ask (Claude, with tools over this page's data) ----
+function askExamples() {
+  const ex = mode === "plant"
+    ? ["Where is the orange cone, and was it there all weekend?", "Was there a ball near the water cooler on Friday? On Saturday?", "Is the purple exercise ball still by the workbench?"]
+    : ["What was the person at desk_oliver wearing on Friday afternoon?", "When was the sofa last in view on Monday, and what was on it?", "Is there anything we can't know about desk_yuyang?"];
+  $("askex").innerHTML = ex.map((w) => `<button class="chip">${esc(w)}</button>`).join("");
+  $("askex").querySelectorAll("button").forEach((b) => b.onclick = () => { $("q").value = b.textContent; $("ask").click(); });
+  if (!$("q").value || $("q").dataset.auto === "1") { $("q").value = ex[0]; $("q").dataset.auto = "1"; }
+}
+$("q").addEventListener("input", () => $("q").dataset.auto = "0");
+const placeNames = PL.map((p) => `${p.id} (x ${p.x.toFixed(1)}, y ${p.y.toFixed(1)})`).join(", ");
+function parseWhen(s) { // "Fri 15:30" or "10-23 15:30" -> epoch seconds (Pacific), or null
+  if (!s) return null; const m = String(s).match(/(\d{1,2}):(\d{2})/); const dm = String(s).toLowerCase();
+  const g = days.find((g) => dm.includes(g.d.split(",")[0].toLowerCase()) || dm.includes(g.d.split(" ")[1])); if (!g) return null;
+  if (!m) return null; const base = P[g.a].t, hh = +m[1], mm = +m[2];
+  const [bh, bm] = hm(base).split(":").map(Number); return base + ((hh - bh) * 60 + (mm - bm)) * 60 - (new Date(base * 1000).getSeconds());
+}
+function inRange(i, from, to, day) { const t = P[i].t; if (day && !dayOf(t).toLowerCase().startsWith(String(day).toLowerCase().slice(0, 3))) return false;
+  const a = parseWhen(from), b = parseWhen(to); if (a && t < a) return false; if (b && t > b) return false; return true; }
+const shortPic = (i) => { const d = desc(i), np = nearestPlace(P[i].x, P[i].y); return { id: P[i].id, time: when(P[i].t), near: nice(np.id), m_from_place: +np.d.toFixed(1), summary: d.s.slice(0, 160) }; };
+const TOOLS = [
+  { name: "search_memory", description: "Find pictures whose description mentions ALL the given words (object names, colours, the summary, notes about people). Optional day (Fri, Sat, Mon, Tue) and from/to like 'Fri 15:30'. Returns the match count per day, the newest 20 matches, and where their sight lines cross if they agree.",
+    inputSchema: { type: "object", properties: { words: { type: "string" }, day: { type: "string" }, from: { type: "string" }, to: { type: "string" } }, required: ["words"] },
+    execute(inp) { $("askstatus").textContent = `Searching “${inp.words}”…`; tab("ask");
+      const r = doSearch(String(inp.words), false); if (!r) throw new Error("give at least one word");
+      const items = r.items.filter((h) => inRange(h.i, inp.from, inp.to, inp.day));
+      hits = { ...r, items, rays: r.rays.filter((x) => items.some((h) => h.i === x.i)) }; focus = null; est = triangulate(hits.rays);
+      galList = items.map((h) => h.i).reverse(); gallery(`Claude searched “${inp.words}”`, galList, `${items.length} pictures`); if (items.length) select(items[items.length - 1].i, true); legend();
+      return { matches: items.length, per_day: days.map((g) => `${g.d.split(",")[0]}: ${items.filter((h) => h.i >= g.a && h.i <= g.b).length}`).join(", "),
+        sight_lines_cross_near: est ? { x: +est.x.toFixed(2), y: +est.y.toFixed(2), near_place: nice(est.np), spread_m: +est.res.toFixed(2) } : null,
+        newest: items.slice(-20).reverse().map((h) => ({ ...shortPic(h.i), matched_object: h.o ? `${h.o[1]} ${h.o[0]} on ${h.o[2]}` : null })) }; } },
+  { name: "spot_history", description: "What the robot could have seen at a place (one of the named places) or a map point x,y in metres: every visit when the spot was inside the camera's view and not blocked by walls or furniture, what the describer named at that spot on each visit, and the stretches of 10+ minutes when the spot was out of view while the dog was active. Use this to tell 'not seen' from 'not there'. Optional day.",
+    inputSchema: { type: "object", properties: { place: { type: "string" }, x: { type: "number" }, y: { type: "number" }, day: { type: "string" } } },
+    execute(inp) { let p = inp.place ? PL.find((q) => q.id === String(inp.place).replace(/ /g, "_")) : null;
+      if (inp.place && !p) throw new Error("unknown place; use one of: " + PL.map((q) => q.id).join(", "));
+      $("askstatus").textContent = `Checking what was in view at ${p ? nice(p.id) : inp.x + ", " + inp.y}…`;
+      if (p) focusSpot(p.x, p.y, p.id, p.list); else focusSpot(Number(inp.x), Number(inp.y), null, null); tab("ask");
+      const f = focus, keep = (t) => !inp.day || dayOf(t).toLowerCase().startsWith(String(inp.day).toLowerCase().slice(0, 3));
+      return { spot: p ? p.id : { x: f.x, y: f.y }, pictures_in_view: f.list.filter((i) => keep(P[i].t)).length,
+        visits: f.passes.filter((v) => keep(P[v.a].t)).slice(-25).map((v) => ({ from: when(P[v.a].t), to: hm(P[v.b].t), pictures: v.ids.length, example_id: P[v.ids[Math.floor(v.ids.length / 2)]].id, named_at_spot: [...v.things.keys()].slice(0, 6) })),
+        out_of_view_10min_plus: f.gaps.filter((g) => keep(g.t0)).map((g) => `${dayOfShort(g.t0)} ${hm(g.t0)}–${hm(g.t1)} (${g.min} min)`),
+        dog_active: days.map((g) => `${g.d.split(",")[0]} ${hm(P[g.a].t)}–${hm(P[g.b].t)}`).join(", ") }; } },
+  { name: "view_history", description: "Pictures that looked at a view: a camera standing at map point x,y facing heading_deg (0 = +x, 90 = +y, counter-clockwise), seeing range_m deep with the dog's 79 degree lens. Returns the visits that covered most of that view, what was named inside it, and the 10+ minute stretches when nothing looked at it. Use for 'what did it look like from here' questions.",
+    inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" }, heading_deg: { type: "number" }, range_m: { type: "number" }, day: { type: "string" } }, required: ["x", "y", "heading_deg"] },
+    execute(inp) { const c = { x: Number(inp.x), y: Number(inp.y), h: Number(inp.heading_deg), range: Math.max(1, Math.min(6, Number(inp.range_m) || 3.5)) };
+      if (![c.x, c.y, c.h].every(Number.isFinite)) throw new Error("x, y and heading_deg must be numbers");
+      $("askstatus").textContent = `Checking the view from ${c.x.toFixed(1)}, ${c.y.toFixed(1)} facing ${Math.round(c.h)}°…`; focusView(c); tab("ask");
+      const f = focus, keep = (t) => !inp.day || dayOf(t).toLowerCase().startsWith(String(inp.day).toLowerCase().slice(0, 3));
+      return { pictures: f.list.filter((i) => keep(P[i].t)).length,
+        visits: f.passes.filter((v) => keep(P[v.a].t)).slice(-25).map((v) => ({ from: when(P[v.a].t), to: hm(P[v.b].t), pictures: v.ids.length, example_id: P[v.ids[Math.floor(v.ids.length / 2)]].id, named_in_view: [...v.things.keys()].slice(0, 6) })),
+        not_looked_at_10min_plus: f.gaps.filter((g) => keep(g.t0)).map((g) => `${dayOfShort(g.t0)} ${hm(g.t0)}–${hm(g.t1)} (${g.min} min)`) }; } },
+  { name: "read_picture", description: "The full description of one picture by id: summary, every object with colour, what it is on and position across the picture (0 left, 1 right), people and notes about them, pose and nearest place.",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+    execute(inp) { const i = idIndex.get(String(inp.id)); if (i == null) throw new Error("no picture with that id"); $("askstatus").textContent = `Reading ${inp.id}…`; select(i, true);
+      const d = desc(i); return { ...shortPic(i), summary: d.s, objects: d.o.map((o) => ({ name: o[0], colour: o[1], on: o[2], across: o[3] })), people: d.p, people_notes: d.pn, states: d.st, source: P[i].src, edited_for_test: mode === "plant" && PF.has(i) }; } },
+];
+let sample = null, ctl = null;
+function linkify(el, text) {
+  el.innerHTML = esc(text).replace(/\[?\b([tpl]\d{9,13}(?:_\d+)?)\b\]?/g, (m, id) => idIndex.has(id) ? `<button class="chip pic" data-id="${id}">${id}</button>` : m);
+  el.querySelectorAll("button[data-id]").forEach((b) => b.onclick = () => select(idIndex.get(b.dataset.id), true));
+}
+const sheets = new Map();
+function sheetImg(src) { if (!sheets.has(src)) { const im = new Image(); im.src = src; sheets.set(src, im.decode().then(() => im)); } return sheets.get(src); }
+async function pictureBlob(i) { // the 480x270 copy of picture i, as a JPEG for Claude to look at
+  const { src, k } = bigRef(i), im = await sheetImg(src), j = k % 16, c = document.createElement("canvas"); c.width = D.lw; c.height = D.lh;
+  c.getContext("2d").drawImage(im, (j % 4) * D.lw, Math.floor(j / 4) * D.lh, D.lw, D.lh, 0, 0, D.lw, D.lh);
+  return new Promise((res) => c.toBlob(res, "image/jpeg", 0.9));
+}
+const brief = () => `You answer questions about what a Unitree Go2 robot dog saw in a university robotics lab, using its picture memory. The dog walks around a mapped lab (about 15 x 12 m; x, y in metres; headings in degrees, 0 = +x, counter-clockwise) and saved 2,230 pictures between Fri 10-23 15:16 and Tue 10-27 19:07 (Pacific time). Its camera is 0.4 m above the floor with a 79 degree lens. A vision model wrote a description of every picture; descriptions can miss things or get them wrong.
+${mode === "plant" ? "This is the PLANTED TEST RUN: some frames on Fri and Sat were edited to contain test objects. Answer from the memory as it is; do not assume what was planted.\n" : ""}Named places: ${placeNames}.
+The dog was active: ${days.map((g) => `${g.d.split(",")[0]} ${hm(P[g.a].t)}–${hm(P[g.b].t)}`).join(", ")}. Outside those hours nothing was recorded.`;
+const errMsg = { cancelled: "", not_granted: "Claude isn't allowed for this page. You can still search and click the map.", sampling_disabled: "Claude isn't available for this account.", rate_limited: "Too many questions right now. Try again in a minute.", tools_unavailable: "This viewer can't run the page's memory tools.", refused: "Claude declined this question.", session_expired: "Sign in again to ask Claude.", invalid_json: "Claude's search step didn't come back in a usable form. Try again." };
+$("ask").onclick = async () => {
+  if (!sample) return; const q = $("q").value.trim(); if (!q) return;
+  ctl = new AbortController(); $("ask").disabled = true; $("stop").hidden = false; $("answer").textContent = ""; $("looking").innerHTML = "";
+  $("askstatus").textContent = "Step 1 of 2: searching the memory…";
+  try {
+    const lim = await sample.limits().catch(() => null), maxImg = Math.min(8, lim?.images?.maxCount || 0);
+    // step 1: retrieval with the page's tools; Claude picks the pictures worth looking at
+    const plan = await sample.json(`${brief()}
+
+Step 1 of 2. Use the tools to find the pictures most likely to answer the question below: by words (try the describer's likely wording too, e.g. "sphere" for a ball), by place or map spot (spot_history), by view (view_history), by day and time. A search that finds nothing does NOT mean the thing was absent: check with spot_history whether the spot was even in view.
+${maxImg ? `In step 2 you will be shown up to ${maxImg} of the actual pictures and answer from them.` : "In step 2 you will answer from your notes only (pictures cannot be shown in this viewer)."}
+Reply with ONLY a JSON object: {"look_at": [picture ids, most useful first, at most ${Math.max(1, maxImg)}], "notes": "what the tools showed: which pictures, when the spot was or was not in view, with ids in [brackets]"}.
+
+Question: ${q}`, { signal: ctl.signal, tools: TOOLS });
+    const ids = (Array.isArray(plan?.look_at) ? plan.look_at : []).map(String).filter((id) => idIndex.has(id)).slice(0, maxImg);
+    const notes = String(plan?.notes || "");
+    // step 2: look at the pictures themselves
+    let blobs = [];
+    if (ids.length) {
+      $("askstatus").textContent = `Step 2 of 2: looking at ${ids.length} picture${ids.length > 1 ? "s" : ""}…`;
+      $("looking").innerHTML = ids.map((id, n) => `<button data-id="${id}"><div class="pic"></div>${n + 1}. ${when(P[idIndex.get(id)].t)}</button>`).join("");
+      $("looking").querySelectorAll("button").forEach((b) => { thumb(b.firstChild, idIndex.get(b.dataset.id)); b.onclick = () => select(idIndex.get(b.dataset.id), true); });
+      blobs = await Promise.all(ids.map((id) => pictureBlob(idIndex.get(id))));
+    } else $("askstatus").textContent = "Step 2 of 2: answering from the search notes…";
+    const list = ids.map((id, n) => { const i = idIndex.get(id), np = nearestPlace(P[i].x, P[i].y);
+      return `${n + 1}. [${id}] ${when(P[i].t)}, camera at x ${P[i].x.toFixed(2)} y ${P[i].y.toFixed(2)} facing ${Math.round(P[i].h)}°, ${np.d.toFixed(1)} m from ${np.id}${mode === "plant" && PF.has(i) ? " (edited for the test)" : ""}`; }).join("\n");
+    const prompt2 = `${brief()}
+
+Step 2 of 2. In step 1 you searched the memory and noted:
+${notes || "(no notes)"}
+
+${ids.length ? `You are now shown the actual pictures, in this order:\n${list}\n\nLook at the pictures themselves; trust what you see over the descriptions. Decide whether they are enough to answer.` : "No pictures could be shown; answer from the notes."}
+Answer the question in under 150 words, plain text, no headings. Say which picture shows what, citing ids in [brackets]. If the pictures don't settle it, say so plainly, and say what would (for example a spot that was out of view at the time, or a closer look).
+
+Question: ${q}`;
+    const r = await sample(prompt2, { signal: ctl.signal, images: blobs.length ? blobs : undefined, cache: false,
+      onText: ({ text }) => { $("askstatus").textContent = ids.length ? `Looked at ${ids.length} picture${ids.length > 1 ? "s" : ""}.` : ""; linkify($("answer"), text); } });
+    linkify($("answer"), r.text); if (r.truncated) $("askstatus").textContent = "The answer was cut short.";
+  } catch (e) {
+    if (e.text && e.code !== "invalid_json") linkify($("answer"), e.text);
+    $("askstatus").textContent = errMsg[e.code] ?? "Claude didn't answer. Try again.";
+  } finally { $("ask").disabled = false; $("stop").hidden = true; }
+};
+$("stop").onclick = () => ctl?.abort();
+
+// ---- boot ----
+tintMap();
+$("loading").hidden = true; ["app", "timebox", "gal", "about"].forEach((id) => $(id).hidden = false);
+searchExamples(); askExamples();
+const fri = PL.find((p) => p.id === "conference_table");
+sel = days[0].a + 220; focusView({ x: -0.4, y: -0.3, h: 100, range: 3.5 }); lastH = 100; tab("spot");
+if (location.hash === "#planted") setMode("plant");
+window.addEventListener("hashchange", () => setMode(location.hash === "#planted" ? "plant" : "real"));
+window.addEventListener("resize", () => { drawMap(); drawTL(); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { tintMap(); render(); });
+new MutationObserver(() => { tintMap(); render(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+window.claude?.use?.("sample")?.then((s) => { sample = s; if (!s) { $("ask").disabled = true; $("askstatus").textContent = "Asking Claude works when this page is open in claude.ai. Search and the map work everywhere."; } });
+if (!window.claude) { $("ask").disabled = true; $("askstatus").textContent = "Asking Claude works when this page is open in claude.ai. Search and the map work everywhere."; }
+})().catch((e) => { const l = document.getElementById("loading"); l.hidden = false; l.textContent = "Couldn't load the memory data: " + e.message; });
+</script>
