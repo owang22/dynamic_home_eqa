@@ -58,7 +58,9 @@ textarea { resize: vertical; min-height: 58px }
 .btn:disabled { opacity: .5; cursor: default }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px }
 .chip { font: 13px var(--body); background: var(--chip); color: var(--ink); border: 0; border-radius: 999px; padding: 3px 10px; cursor: pointer }
-.chip.pic { font: 12px var(--mono); padding: 1px 7px; border-radius: 5px; vertical-align: 1px }
+.cite { display: inline-flex; align-items: center; gap: 5px; font: 11px var(--mono); color: var(--ink); background: var(--chip); border: 0; border-radius: 5px; padding: 2px 6px 2px 2px; margin: 1px 0; cursor: pointer; vertical-align: middle; white-space: nowrap }
+.cite:hover { outline: 2px solid var(--sel) }
+.cthumb { display: inline-block; width: 64px; height: 36px; border-radius: 3px; background-color: #333; background-repeat: no-repeat; background-size: 800% 800% }
 .note { color: var(--muted); font-size: 13px }
 .out { margin-top: 10px; min-height: 1.4em }
 #answer { white-space: pre-wrap }
@@ -177,7 +179,7 @@ summary { cursor: pointer; font-weight: 600; color: var(--ink) }
   <p>Each picture is a 640×360 frame the dog saved every 0.3 m or 20° of turning while walking, or a photo it took on purpose. Qwen3.6-35B described each one: a summary, objects with their colour and how far across the picture they are, and people. Poses come from the dog's lidar localization on the map saved Fri 10-23 15:15.</p>
   <p>"Could have seen" uses the visibility model from experiment 1: the spot is inside a 90° wedge (the 79° lens plus a margin for heading error), within 6 m, and no wall or furniture on the lidar map lies between. Checked against direct yes/no questions to the 35B it scores F1 0.65. The map's staleness colours show, for the moment you are looking at, how long ago each spot was last in view.</p>
   <p>The planted test run swaps in 281 edited copies of real frames with an orange cone, a basketball and a purple exercise ball composited at known spots (cone Fri–Sat, basketball Sat only, exercise ball Fri only), and the 35B's descriptions of those edited frames.</p>
-  <p>Ask sends your question to Claude on your own account in two steps. First it searches with tools that read this page's data: the descriptions' words, what was in view at a spot, what looked at a view, and one picture's full description. Then it is shown up to eight of the pictures it picked, at 480×270, and answers from what it sees.</p>
+  <p>Ask sends your question to Claude on your own account in two steps. First it searches with tools that read this page's data: the descriptions' words, what was in view at a spot, what looked at a view, and one picture's full description. Then it is shown up to eight of the pictures it picked, at the camera's own 640×360, and answers from what it sees.</p>
 </details>
 
 <script>
@@ -216,10 +218,11 @@ const PLANTS = D.planted.spec.plants;
 let mode = "real";
 const desc = (i) => (mode === "plant" && PF.has(i)) ? PF.get(i) : P[i];
 const textOf = (i) => { const d = desc(i); return (d.s + " | " + d.o.map((o) => o[1] + " " + o[0] + " on " + o[2]).join("; ") + " | " + d.pn + " | " + d.st.join("; ")).toLowerCase(); };
-function bigRef(i) { if (mode === "plant" && PF.has(i)) { const k = PF.get(i).k; return { src: "s/Lp" + Math.floor(k / 16) + ".jpg", k }; } return { src: "s/L" + Math.floor(i / 16) + ".jpg", k: i }; }
+const FPER = D.fcols * D.fcols;   // full-size (640x360) pictures per sheet
+function bigRef(i) { if (mode === "plant" && PF.has(i)) { const k = PF.get(i).k; return { src: "s/Fp" + Math.floor(k / FPER) + ".jpg", k }; } return { src: "s/F" + Math.floor(i / FPER) + ".jpg", k: i }; }
 function thumb(el, i, big) {
-  if (big) { const { src, k } = bigRef(i), j = k % 16; el.style.backgroundImage = `url(${src})`; el.style.backgroundSize = "400% 400%";
-    el.style.backgroundPosition = `${(j % 4) / 3 * 100}% ${Math.floor(j / 4) / 3 * 100}%`; return; }
+  if (big) { const { src, k } = bigRef(i), j = k % FPER, n = D.fcols; el.style.backgroundImage = `url(${src})`; el.style.backgroundSize = `${n * 100}% ${n * 100}%`;
+    el.style.backgroundPosition = `${(j % n) / (n - 1) * 100}% ${Math.floor(j / n) / (n - 1) * 100}%`; return; }
   let sheet, k;
   if (mode === "plant" && PF.has(i)) { k = PF.get(i).k; sheet = "s/p" + Math.floor(k / 64) + ".jpg"; }
   else { k = i; sheet = "s/m" + Math.floor(k / 64) + ".jpg"; }
@@ -644,14 +647,14 @@ const TOOLS = [
 ];
 let sample = null, ctl = null;
 function linkify(el, text) {
-  el.innerHTML = esc(text).replace(/\[?\b([tpl]\d{9,13}(?:_\d+)?)\b\]?/g, (m, id) => idIndex.has(id) ? `<button class="chip pic" data-id="${id}">${id}</button>` : m);
-  el.querySelectorAll("button[data-id]").forEach((b) => b.onclick = () => select(idIndex.get(b.dataset.id), true));
+  el.innerHTML = esc(text).replace(/\[?\b([tpl]\d{9,13}(?:_\d+)?)\b\]?/g, (m, id) => idIndex.has(id) ? `<button class="cite" data-id="${id}" title="${id}"><span class="cthumb"></span>${when(P[idIndex.get(id)].t)}</button>` : m);
+  el.querySelectorAll("button[data-id]").forEach((b) => { const i = idIndex.get(b.dataset.id); thumb(b.firstChild, i); b.onclick = () => select(i, true); });
 }
 const sheets = new Map();
 function sheetImg(src) { if (!sheets.has(src)) { const im = new Image(); im.src = src; sheets.set(src, im.decode().then(() => im)); } return sheets.get(src); }
-async function pictureBlob(i) { // the 480x270 copy of picture i, as a JPEG for Claude to look at
-  const { src, k } = bigRef(i), im = await sheetImg(src), j = k % 16, c = document.createElement("canvas"); c.width = D.lw; c.height = D.lh;
-  c.getContext("2d").drawImage(im, (j % 4) * D.lw, Math.floor(j / 4) * D.lh, D.lw, D.lh, 0, 0, D.lw, D.lh);
+async function pictureBlob(i) { // the full-size (640x360) copy of picture i, as a JPEG for Claude to look at
+  const { src, k } = bigRef(i), im = await sheetImg(src), j = k % FPER, c = document.createElement("canvas"); c.width = D.fw; c.height = D.fh;
+  c.getContext("2d").drawImage(im, (j % D.fcols) * D.fw, Math.floor(j / D.fcols) * D.fh, D.fw, D.fh, 0, 0, D.fw, D.fh);
   return new Promise((res) => c.toBlob(res, "image/jpeg", 0.9));
 }
 const brief = () => `You answer questions about what a Unitree Go2 robot dog saw in a university robotics lab, using its picture memory. The dog walks around a mapped lab (about 15 x 12 m; x, y in metres; headings in degrees, 0 = +x, counter-clockwise) and saved 2,230 pictures between Fri 10-23 15:16 and Tue 10-27 19:07 (Pacific time). Its camera is 0.4 m above the floor with a 79 degree lens. A vision model wrote a description of every picture; descriptions can miss things or get them wrong.
