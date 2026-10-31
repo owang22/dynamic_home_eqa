@@ -145,6 +145,7 @@ summary { cursor: pointer; font-weight: 600; color: var(--ink) }
           <span class="note">Click the map to put the camera there. Drag the blue arc behind it to aim, or drag the camera to move it. The picture shown is the one taken closest to your camera's position and direction.</span>
           <label for="range">reach <input type="range" id="range" min="1.5" max="6" step="0.5" value="3.5"> <span id="rangev" class="kv">3.5 m</span></label>
         </div>
+        <div class="chips" id="plantchips" hidden></div>
         <div class="chips" id="placechips"></div>
         <div id="spotout" class="out note">Click the map to place the camera, or pick a place to see every picture that could see it.</div>
       </section>
@@ -441,7 +442,10 @@ function spotInfo(x, y, name, list, cone) {
 }
 // how far a picture's pose is from a camera: metres apart plus heading difference, 30 degrees counting as 1 m
 const poseScore = (i, c) => Math.hypot(P[i].x - c.x, P[i].y - c.y) + Math.abs(wrap(P[i].h - c.h)) / 30;
-function closest(c) { let best = 0, bs = Infinity; for (let i = 0; i < N; i++) { const v = poseScore(i, c); if (v < bs) { bs = v; best = i; } } return best; }
+function closest(c) { // in the planted run, only the edited pictures count, so the added object stays in view
+  const pool = mode === "plant" ? PF.keys() : P.keys(); let best = 0, bs = Infinity;
+  for (const i of pool) { const v = poseScore(i, c); if (v < bs) { bs = v; best = i; } } return best; }
+const editedFirst = (a, b) => mode === "plant" ? (PF.has(b) - PF.has(a)) : 0;
 function focusView(c) { const { list } = coneList(c); focusSpot(c.x, c.y, null, list, c); }
 function focusSpot(x, y, name, list, cone) {
   hits = null; est = null;
@@ -469,8 +473,8 @@ function focusSpot(x, y, name, list, cone) {
     ${cone ? `<div class="chips"><button class="chip" id="pointq">What could see the camera's spot instead?</button></div>` : ""}`;
   $("spotout").querySelectorAll(".passes div[data-i]").forEach((el) => el.onclick = () => select(+el.dataset.i, true));
   if (cone) $("pointq").onclick = () => focusSpot(x, y, null, null);
-  if (cone) { galList = f.list.slice().sort((a, b) => poseScore(a, cone) - poseScore(b, cone));
-    gallery("Pictures of this view", galList, `closest to your camera first${f.list.length > 48 ? `, 48 of ${f.list.length}` : ""}`);
+  if (cone) { galList = f.list.slice().sort((a, b) => editedFirst(a, b) || poseScore(a, cone) - poseScore(b, cone));
+    gallery("Pictures of this view", galList, `${mode === "plant" ? "edited pictures first, then " : ""}closest to your camera first${f.list.length > 48 ? `, 48 of ${f.list.length}` : ""}`);
     select(closest(cone), true); }
   else { galList = f.list.slice().reverse();
     gallery("Pictures that could see " + (name ? nice(name) : "this spot"), galList, f.list.length > 48 ? `newest 48 of ${f.list.length}` : `${f.list.length}`);
@@ -559,12 +563,19 @@ function searchExamples() {
 // ---- mode ----
 function setMode(m) { mode = m; $("m-real").setAttribute("aria-pressed", m === "real"); $("m-plant").setAttribute("aria-pressed", m === "plant");
   searchExamples(); askExamples();
+  $("plantchips").hidden = m !== "plant";
   if (hits) { doSearch(hits.q); return; }
   if (m === "plant") { focus = null; const all = D.planted.frames.map((f) => f.i).sort((a, b) => a - b), step = Math.ceil(all.length / 48);
     galList = all.filter((_, k) => k % step === 0); gallery("Edited pictures in the planted test run", galList, `every ${step}th of ${all.length}, Fri and Sat`);
-    $("spotout").className = "out note"; $("spotout").textContent = "Planted run: circles on the map mark where the cone, basketball and exercise ball were added. Place the camera near one, or search “cone”.";
+    $("spotout").className = "out note"; $("spotout").textContent = "Planted run: circles on the map mark where the cone, basketball and exercise ball were added, only on the days shown on the buttons above. Place the camera near one and aim it at the circle, or search “cone”.";
     select(all[0], true); legend(); return; }
   if (focus) focusSpot(focus.x, focus.y, focus.name, focus.list, focus.cone); else { defaultGallery(); render(); } }
+// planted run: a button per added object that puts the camera where the dog saw it from closest
+$("plantchips").innerHTML = "<span class=\"note\">Go to an added object:</span>" + PLANTS.map((p) => `<button class="chip" data-p="${p.id}">${p.cutout.replace("_", " ")} (${p.since.slice(5, 10)}${p.until.slice(5, 10) !== p.since.slice(5, 10) ? "–" + p.until.slice(5, 10) : ""})</button>`).join("");
+$("plantchips").querySelectorAll("button").forEach((b) => b.onclick = () => {
+  const p = PLANTS.find((q) => q.id === b.dataset.p); let best = null;
+  for (const f of D.planted.frames) if (f.placed.includes(p.id)) { const d = Math.hypot(P[f.i].x - p.x, P[f.i].y - p.y); if (d > 0.6 && (!best || d < best.d)) best = { i: f.i, d }; }
+  if (!best) return; const q = P[best.i]; lastH = q.h; focusView({ x: q.x, y: q.y, h: q.h, range: +$("range").value }); });
 $("m-real").onclick = () => setMode("real"); $("m-plant").onclick = () => setMode("plant");
 
 // ---- playback / keys ----
