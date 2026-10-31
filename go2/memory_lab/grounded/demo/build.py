@@ -3,7 +3,7 @@
     python3 build.py OUT_DIR
 
 Writes OUT_DIR/data.json (current-map pictures with their descriptions and poses, places, map metadata, the planted
-pilot1 run), OUT_DIR/map.png, OUT_DIR/s/<n>.jpg (thumbnail sheets, 8x8 per sheet) and OUT_DIR/vis.bin (and vis.txt, the same in base64, which artifacts serve): for every
+pilot1 run), OUT_DIR/map.png, OUT_DIR/s/<n>.jpg (thumbnail sheets, 8x8 per sheet; L* sheets 480x270, 4x4) and OUT_DIR/vis.bin (and vis.txt, the same in base64, which artifacts serve): for every
 point of a 0.25 m grid over the mapped area, a bitset of the pictures that could have seen it (visibility.seen_by,
 the model fitted in experiment 1).
 """
@@ -24,19 +24,20 @@ import memory as M  # noqa: E402
 import visibility as V  # noqa: E402
 
 TW, TH, COLS = 240, 135, 8
+LW, LH, LCOLS = 480, 270, 4
 STEP = 0.25
 PILOT = HERE.parents[2] / "data/memory_lab/grounded/planted/pilot1"
 
 
-def sheets(paths, out, tag):
+def sheets(paths, out, tag, tw=TW, th=TH, cols=COLS, quality=72):
     (out / "s").mkdir(parents=True, exist_ok=True)
-    per = COLS * COLS
+    per = cols * cols
     for s in range(0, len(paths), per):
-        sheet = Image.new("RGB", (TW * COLS, TH * COLS), (40, 40, 40))
+        sheet = Image.new("RGB", (tw * cols, th * cols), (40, 40, 40))
         for k, p in enumerate(paths[s:s + per]):
-            im = Image.open(p).convert("RGB").resize((TW, TH), Image.LANCZOS)
-            sheet.paste(im, ((k % COLS) * TW, (k // COLS) * TH))
-        sheet.save(out / "s" / f"{tag}{s // per}.jpg", quality=72, optimize=True)
+            im = Image.open(p).convert("RGB").resize((tw, th), Image.LANCZOS)
+            sheet.paste(im, ((k % cols) * tw, (k // cols) * th))
+        sheet.save(out / "s" / f"{tag}{s // per}.jpg", quality=quality, optimize=True)
 
 
 def slim(seen):
@@ -54,11 +55,13 @@ def main(out):
              "h": round(r["yaw_deg"] + (r.get("look_deg") or 0.0), 1), "src": r["source"], **slim(r.get("seen"))}
             for r in recs]
     sheets([r["path"] for r in recs], out, "m")
+    sheets([r["path"] for r in recs], out, "L", LW, LH, LCOLS, 70)      # bigger copies: the picture card, and what Ask shows Claude
     # planted run: the same pictures with an object composited in, and what the 35B said about them
     man = json.loads((PILOT / "manifest.json").read_text())
     idx = {r["id"]: i for i, r in enumerate(recs)}
     pf = [m for m in man["frames"] if m["id"] in idx and m.get("seen") and "error" not in m["seen"]]
     sheets([m["path"] for m in pf], out, "p")
+    sheets([m["path"] for m in pf], out, "Lp", LW, LH, LCOLS, 70)
     planted = {"spec": man["spec"], "frames": [{"i": idx[m["id"]], "k": k, "placed": [p["plant"] for p in m["placed"]],
                                                  **slim(m["seen"])} for k, m in enumerate(pf)]}
     # visibility bitsets on a grid over the mapped area
@@ -91,7 +94,7 @@ def main(out):
         places[pid] = {"x": tx, "y": ty, "vis": base64.b64encode(np.packbits(b, bitorder="little").tobytes()).decode()}
     meta = json.loads((HERE.parents[2] / "data/lab_agent/instances/map_meta.json").read_text())
     shutil.copy(HERE.parents[2] / "data/lab_agent/instances/map.png", out / "map.png")
-    data = {"built": M.clock(__import__("time").time()), "tw": TW, "th": TH, "cols": COLS,
+    data = {"built": M.clock(__import__("time").time()), "tw": TW, "th": TH, "cols": COLS, "lw": LW, "lh": LH, "lcols": LCOLS,
             "map": {"res": meta["resolution"], "origin": meta["origin"], "w": meta["width"], "h": meta["height"]},
             "grid": {"step": STEP, "pts": pts, "nbytes": nbytes},
             "pics": pics, "places": places, "planted": planted,
