@@ -142,7 +142,7 @@ summary { cursor: pointer; font-weight: 600; color: var(--ink) }
       </section>
       <section id="p-spot" hidden>
         <div class="pickrow">
-          <span class="note">Click the map to put the camera there. Drag the blue arc behind it to aim, or drag the camera to move it.</span>
+          <span class="note">Click the map to put the camera there. Drag the blue arc behind it to aim, or drag the camera to move it. The picture shown is the one taken closest to your camera's position and direction.</span>
           <label for="range">reach <input type="range" id="range" min="1.5" max="6" step="0.5" value="3.5"> <span id="rangev" class="kv">3.5 m</span></label>
         </div>
         <div class="chips" id="placechips"></div>
@@ -387,10 +387,12 @@ function picCard() {
     <div class="objs">${d.o.map((o) => `<span class="${words.some((w) => (o[1] + " " + o[0]).toLowerCase().includes(w)) ? "m" : ""}">${esc(o[1])} ${esc(o[0])}${o[2] ? " · on " + esc(o[2]) : ""}</span>`).join("")}</div>
     ${d.p ? `<p class="note" style="margin:6px 0 0">${d.p} ${d.p === 1 ? "person" : "people"}: ${esc(d.pn)}</p>` : ""}
     ${d.st.length ? `<p class="note" style="margin:4px 0 0">${d.st.map(esc).join("; ")}</p>` : ""}
-    <div class="cardhead"><span class="kv">${q.id} · x ${q.x.toFixed(2)} y ${q.y.toFixed(2)} · facing ${Math.round(q.h)}° · ${np.d.toFixed(1)} m from ${nice(np.id)}</span><button class="chip" id="findview" title="Every picture that looked at what this one shows">Find this view</button></div>`;
+    <div class="cardhead"><span class="kv">${q.id} · x ${q.x.toFixed(2)} y ${q.y.toFixed(2)} · facing ${Math.round(q.h)}° · ${np.d.toFixed(1)} m from ${nice(np.id)}${camOff(q)}</span><button class="chip" id="findview" title="Every picture that looked at what this one shows">Find this view</button></div>`;
   thumb($("bigpic"), i, true);
   $("findview").onclick = () => { const r = +$("range").value; focusView({ x: q.x, y: q.y, h: q.h, range: r }); tab("spot"); };
 }
+function camOff(q) { const c = preview || (focus && focus.cone); if (!c) return "";
+  return ` · <b>${Math.hypot(q.x - c.x, q.y - c.y).toFixed(1)} m and ${Math.round(Math.abs(wrap(q.h - c.h)))}° from your camera</b>`; }
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 // ---- gallery ----
@@ -437,6 +439,9 @@ function spotInfo(x, y, name, list, cone) {
     for (const i of inDay.concat([null])) { const t = i === null ? P[g.b].t : P[i].t; if (t - last >= 600) gaps.push({ day: g.d, t0: last, t1: t, min: Math.round((t - last) / 60) }); if (i !== null) last = P[i].t; } }
   return { x, y, name, list, passes, counts: [...counts.entries()].sort((a, b) => b[1] - a[1]), gaps, cone };
 }
+// how far a picture's pose is from a camera: metres apart plus heading difference, 30 degrees counting as 1 m
+const poseScore = (i, c) => Math.hypot(P[i].x - c.x, P[i].y - c.y) + Math.abs(wrap(P[i].h - c.h)) / 30;
+function closest(c) { let best = 0, bs = Infinity; for (let i = 0; i < N; i++) { const v = poseScore(i, c); if (v < bs) { bs = v; best = i; } } return best; }
 function focusView(c) { const { list } = coneList(c); focusSpot(c.x, c.y, null, list, c); }
 function focusSpot(x, y, name, list, cone) {
   hits = null; est = null;
@@ -464,9 +469,12 @@ function focusSpot(x, y, name, list, cone) {
     ${cone ? `<div class="chips"><button class="chip" id="pointq">What could see the camera's spot instead?</button></div>` : ""}`;
   $("spotout").querySelectorAll(".passes div[data-i]").forEach((el) => el.onclick = () => select(+el.dataset.i, true));
   if (cone) $("pointq").onclick = () => focusSpot(x, y, null, null);
-  galList = f.list.slice().reverse();
-  gallery(cone ? "Pictures of this view" : "Pictures that could see " + (name ? nice(name) : "this spot"), galList, f.list.length > 48 ? `newest 48 of ${f.list.length}` : `${f.list.length}`);
-  if (f.list.length) select(last, true); else render();
+  if (cone) { galList = f.list.slice().sort((a, b) => poseScore(a, cone) - poseScore(b, cone));
+    gallery("Pictures of this view", galList, `closest to your camera first${f.list.length > 48 ? `, 48 of ${f.list.length}` : ""}`);
+    select(closest(cone), true); }
+  else { galList = f.list.slice().reverse();
+    gallery("Pictures that could see " + (name ? nice(name) : "this spot"), galList, f.list.length > 48 ? `newest 48 of ${f.list.length}` : `${f.list.length}`);
+    if (f.list.length) select(last, true); else render(); }
   legend();
 }
 const dayOfShort = (t) => dayOf(t).split(",")[0];
@@ -531,7 +539,7 @@ cv.addEventListener("pointermove", (e) => {
   if (!drag) { const k = grabAt(p); cv.style.cursor = k === "aim" ? "grab" : k === "move" ? "move" : "crosshair"; return; }
   const c = drag.c; drag.moved = true;
   if (drag.kind === "move") { c.x = p.w[0]; c.y = p.w[1]; } else c.h = Math.atan2(c.y - p.w[1], c.x - p.w[0]) * 180 / Math.PI;
-  drawMap();
+  const j = closest(c); if (j !== sel) select(j, true); else drawMap();
 });
 const endDrag = () => { if (!drag) return; const d = drag; drag = null; preview = null;
   if (!d.moved && !d.placed) { drawMap(); return; }
