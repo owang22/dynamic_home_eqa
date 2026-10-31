@@ -640,7 +640,7 @@ const TOOLS = [
   { name: "read_picture", description: "The full description of one picture by id: summary, every object with colour, what it is on and position across the picture (0 left, 1 right), people and notes about them, pose and nearest place.",
     inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
     execute(inp) { const i = idIndex.get(String(inp.id)); if (i == null) throw new Error("no picture with that id"); $("askstatus").textContent = `Reading ${inp.id}…`; select(i, true);
-      const d = desc(i); return { ...shortPic(i), summary: d.s, objects: d.o.map((o) => ({ name: o[0], colour: o[1], on: o[2], across: o[3] })), people: d.p, people_notes: d.pn, states: d.st, source: P[i].src, edited_for_test: mode === "plant" && PF.has(i) }; } },
+      const d = desc(i); return { ...shortPic(i), summary: d.s, objects: d.o.map((o) => ({ name: o[0], colour: o[1], on: o[2], across: o[3] })), people: d.p, people_notes: d.pn, states: d.st, source: P[i].src }; } },
 ];
 let sample = null, ctl = null;
 function linkify(el, text) {
@@ -655,7 +655,7 @@ async function pictureBlob(i) { // the 480x270 copy of picture i, as a JPEG for 
   return new Promise((res) => c.toBlob(res, "image/jpeg", 0.9));
 }
 const brief = () => `You answer questions about what a Unitree Go2 robot dog saw in a university robotics lab, using its picture memory. The dog walks around a mapped lab (about 15 x 12 m; x, y in metres; headings in degrees, 0 = +x, counter-clockwise) and saved 2,230 pictures between Fri 10-23 15:16 and Tue 10-27 19:07 (Pacific time). Its camera is 0.4 m above the floor with a 79 degree lens. A vision model wrote a description of every picture; descriptions can miss things or get them wrong.
-${mode === "plant" ? "This is the PLANTED TEST RUN: some frames on Fri and Sat were edited to contain test objects. Answer from the memory as it is; do not assume what was planted.\n" : ""}Named places: ${placeNames}.
+Named places: ${placeNames}.
 The dog was active: ${days.map((g) => `${g.d.split(",")[0]} ${hm(P[g.a].t)}–${hm(P[g.b].t)}`).join(", ")}. Outside those hours nothing was recorded.`;
 const errMsg = { cancelled: "", not_granted: "Claude isn't allowed for this page. You can still search and click the map.", sampling_disabled: "Claude isn't available for this account.", rate_limited: "Too many questions right now. Try again in a minute.", tools_unavailable: "This viewer can't run the page's memory tools.", refused: "Claude declined this question.", session_expired: "Sign in again to ask Claude.", invalid_json: "Claude's search step didn't come back in a usable form. Try again." };
 $("ask").onclick = async () => {
@@ -671,7 +671,7 @@ Step 1 of 2. Use the tools to find the pictures most likely to answer the questi
 ${maxImg ? `In step 2 you will be shown up to ${maxImg} of the actual pictures and answer from them.` : "In step 2 you will answer from your notes only (pictures cannot be shown in this viewer)."}
 Reply with ONLY a JSON object: {"look_at": [picture ids, most useful first, at most ${Math.max(1, maxImg)}], "notes": "what the tools showed: which pictures, when the spot was or was not in view, with ids in [brackets]"}.
 
-Question: ${q}`, { signal: ctl.signal, tools: TOOLS });
+Question: ${q}`, { signal: ctl.signal, tools: TOOLS, model: "claude-sonnet-5-5", modelTier: "default" });
     const ids = (Array.isArray(plan?.look_at) ? plan.look_at : []).map(String).filter((id) => idIndex.has(id)).slice(0, maxImg);
     const notes = String(plan?.notes || "");
     // step 2: look at the pictures themselves
@@ -683,7 +683,7 @@ Question: ${q}`, { signal: ctl.signal, tools: TOOLS });
       blobs = await Promise.all(ids.map((id) => pictureBlob(idIndex.get(id))));
     } else $("askstatus").textContent = "Step 2 of 2: answering from the search notes…";
     const list = ids.map((id, n) => { const i = idIndex.get(id), np = nearestPlace(P[i].x, P[i].y);
-      return `${n + 1}. [${id}] ${when(P[i].t)}, camera at x ${P[i].x.toFixed(2)} y ${P[i].y.toFixed(2)} facing ${Math.round(P[i].h)}°, ${np.d.toFixed(1)} m from ${np.id}${mode === "plant" && PF.has(i) ? " (edited for the test)" : ""}`; }).join("\n");
+      return `${n + 1}. [${id}] ${when(P[i].t)}, camera at x ${P[i].x.toFixed(2)} y ${P[i].y.toFixed(2)} facing ${Math.round(P[i].h)}°, ${np.d.toFixed(1)} m from ${np.id}`; }).join("\n");
     const prompt2 = `${brief()}
 
 Step 2 of 2. In step 1 you searched the memory and noted:
@@ -693,7 +693,7 @@ ${ids.length ? `You are now shown the actual pictures, in this order:\n${list}\n
 Answer the question in under 150 words, plain text, no headings. Say which picture shows what, citing ids in [brackets]. If the pictures don't settle it, say so plainly, and say what would (for example a spot that was out of view at the time, or a closer look).
 
 Question: ${q}`;
-    const r = await sample(prompt2, { signal: ctl.signal, images: blobs.length ? blobs : undefined, cache: false,
+    const r = await sample(prompt2, { signal: ctl.signal, images: blobs.length ? blobs : undefined, cache: false, model: "claude-sonnet-5-5", modelTier: "default",
       onText: ({ text }) => { $("askstatus").textContent = ids.length ? `Looked at ${ids.length} picture${ids.length > 1 ? "s" : ""}.` : ""; linkify($("answer"), text); } });
     linkify($("answer"), r.text); if (r.truncated) $("askstatus").textContent = "The answer was cut short.";
   } catch (e) {
