@@ -310,6 +310,7 @@ def small_jpg(path, width=640):
 
 # ---------------------------------------------------------------- models
 QWEN_MAX_IMAGES = 2   # the H100 vLLM server takes at most 2 images per prompt
+QWEN_CONTEXT = 16384
 
 
 def tile(images, n_out):
@@ -342,12 +343,14 @@ def call_qwen(prompt, images, log):
         images = tile(images, QWEN_MAX_IMAGES)
     content = [{"type": "text", "text": prompt}] + [
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode()}} for b in images]
-    body = {"model": QWEN_MODEL, "temperature": 0, "max_tokens": 6000, "messages": [{"role": "user", "content": content}]}
+    # the served context is 16384 tokens: the reply gets whatever the prompt leaves (thinking can run long)
+    body = {"model": QWEN_MODEL, "temperature": 0, "max_tokens": QWEN_CONTEXT - 4000,
+            "messages": [{"role": "user", "content": content}]}
     t0 = time.time()
     while True:
         try:
             req = urllib.request.Request(QWEN_URL, json.dumps(body).encode(), {"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=900) as r:
+            with urllib.request.urlopen(req, timeout=1800) as r:
                 out = json.loads(r.read())
             break
         except urllib.error.HTTPError as e:
@@ -355,10 +358,20 @@ def call_qwen(prompt, images, log):
                 log(f"qwen 503 (no free GPU), retry in 120 s")
                 time.sleep(120)
                 continue
-            raise RuntimeError(f"HTTP {e.code}: {e.read()[:300]!r}")
-    msg = out["choices"][0]["message"]
-    return msg.get("content") or "", {"seconds": round(time.time() - t0, 1), "usage": out.get("usage"),
-                                      "reasoning_chars": len(msg.get("reasoning_content") or msg.get("reasoning") or "")}
+            err = e.read().decode(errors="replace")
+            m = re.search(r"prompt contains at least (\d+) input tokens", err)
+            if e.code == 400 and m and QWEN_CONTEXT - int(m.group(1)) - 64 >= 1500 and body["max_tokens"] > QWEN_CONTEXT - int(m.group(1)) - 64:
+                body["max_tokens"] = QWEN_CONTEXT - int(m.group(1)) - 64
+                continue
+            raise RuntimeError(f"HTTP {e.code}: {err[:300]}")
+    ch = out["choices"][0]
+    msg = ch["message"]
+    text = msg.get("content") or ""
+    if ch.get("finish_reason") == "length" and "</think>" not in text and not msg.get("reasoning_content"):
+        text = ""                             # cut off mid-reasoning: don't fish a JSON draft out of the thinking
+    return text, {"seconds": round(time.time() - t0, 1), "usage": out.get("usage"), "finish": ch.get("finish_reason"),
+                  "max_tokens": body["max_tokens"],
+                  "reasoning_chars": len(msg.get("reasoning_content") or msg.get("reasoning") or "")}
 
 
 def call_sonnet(prompt, images, log, paths=()):
@@ -408,7 +421,9 @@ def answer(model, q, log):
         trace.append({"turn": turn, "reply": text[-3000:], "meta": meta, "images": len(images)})
         images, shown = [], []
         if not isinstance(act, dict):
-            steps.append(f"{turn}. you replied something that was not one JSON object; reply with exactly one JSON object.")
+            steps.append(f"{turn}. your reply ran out of room before its JSON; think more briefly and end with the JSON object."
+                         if meta.get("finish") == "length" else
+                         f"{turn}. you replied something that was not one JSON object; reply with exactly one JSON object.")
             continue
         notes = act.get("picture_notes")
         if "answer" in act:

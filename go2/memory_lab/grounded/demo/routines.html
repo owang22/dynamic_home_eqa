@@ -59,6 +59,8 @@ table.cal td { width: 30px; height: 30px; padding: 0 }
 .legend span { display: inline-flex; gap: 6px; align-items: center }
 .legend .cell { width: 18px; height: 18px; cursor: default }
 .detail { padding: 14px; display: grid; gap: 10px }
+.findings { padding: 16px; display: grid; gap: 12px; font-size: .92rem }
+.findings > div { max-width: 80ch }
 /* edits */
 .chips { display: flex; flex-wrap: wrap; gap: 6px }
 .chip { font: 500 .8rem var(--body); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer }
@@ -101,6 +103,17 @@ table.cal td { width: 30px; height: 30px; padding: 0 }
     <p class="muted" id="memnote">Pictures that could contradict the truth are left out of the memory: frames where the map says a landmark is in view but the describer didn't name it (dropped whether or not an object was there, so the gaps give nothing away), and frames whose edit never passed the check.</p>
     <div class="stats" id="stats"></div>
   </header>
+
+  <section>
+    <h2>What the first run shows</h2>
+    <div class="panel findings">
+      <div><b>Both models find a pattern when asked for one, then don't use it.</b> Each named the backpack's Mon/Wed/Fri rhythm correctly. But asked on a Thursday evening whether it would be there Friday, both said "probably not": they read the last three days without it as the backpack being gone. Qwen also called the skipped Wednesday "expected" for the same reason. Neither model links what it saw to the day of the week unless the question asks for exactly that.</div>
+      <div><b>Real lookalikes get counted as the planted object.</b> The lab has real cardboard boxes on the cabinet behind the podium. Both models counted one of them as a delivery on Wed 11-11. That broke the Tue/Thu pattern and made the box left into Friday look normal. Because the edits are realistic, telling "this box at this spot" from "a box nearby" is now part of what's being tested.</div>
+      <div><b>Week-over-week comparison fails.</b> Both models compared a single view from each week rather than the whole history, and got the changes wrong or backwards.</div>
+      <div><b>"Can't tell" is handled well.</b> When a landmark hadn't been in view, both said so and gave the last sighting instead of guessing.</div>
+      <div><b>Harness lessons.</b> Unedited frames that showed a landmark without its object contradicted the truth, so the memory now leaves them out (23% of frames, whether or not an object was there). My workbench landmark words matched a green tool chest, which made one key wrong. Sonnet's self-grading penalises sensible hedging, so every grade here was checked by hand. About half the box and toolbox edits fail the placement check; restricting each edit to the floor next to the landmark, found by the vision model, should fix that.</div>
+    </div>
+  </section>
 
   <section>
     <h2>The calendar the world ran on</h2>
