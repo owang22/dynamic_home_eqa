@@ -1,0 +1,106 @@
+{
+ "note": "2026-10-31. Routine questions on the simulated two-week world routines1 (routines.py; truth in data/memory_lab/grounded/routines/routines1/truth.json). Backpack on the couch Mon/Wed/Fri (skips Wed 11-11); delivery box by the podium Tue/Thu, gone next morning (Thu 11-12's stays through Sat); red toolbox on the workbench from Wed 11-04 on; umbrella by door_outside on rainy days only. Gold is what the memory up to `now` supports (routines.py obs: landmark in view, object shown or not). The answerer is never told objects were put in. Keys re-checked 11-01 02:00 against memory.jsonl (contradicting frames left out) via routines.py obs.",
+ "memory": "routines/routines1/memory.jsonl",
+ "questions": [
+  {
+   "id": "backpack_days",
+   "now": "2026-11-14 15:00",
+   "q": "Does the red and black backpack on the couch follow a weekly pattern? On which days is it there?",
+   "gold": "Yes: Mondays, Wednesdays and Fridays, in the daytime. Seen on the couch Mon 11-02, Wed 11-04, Fri 11-06, Mon 11-09 and Fri 11-13; the couch was in view without it on Tue 11-03, Thu 11-05, Tue 11-10, Thu 11-12 and Sat 11-14. Exception: Wed 11-11 the couch was in view (16:12) without it.",
+   "key": [
+    "Mon/Wed/Fri",
+    "not on Tue/Thu/Sat (couch seen without it)"
+   ],
+   "kind": "pattern"
+  },
+  {
+   "id": "backpack_today",
+   "now": "2026-11-11 16:30",
+   "q": "Is the backpack on the couch today, and is that what you'd expect?",
+   "gold": "No. The couch was in view at 16:12 today without it (the morning patrol didn't see the couch). That's unusual: it was there on Mon 11-02, Wed 11-04, Fri 11-06 and Mon 11-09, a Mon/Wed/Fri pattern, so it would normally be there on a Wednesday.",
+   "key": [
+    "not there today (couch seen without it this afternoon)",
+    "unexpected: it is usually there on Wednesdays / Mon-Wed-Fri"
+   ],
+   "kind": "anomaly"
+  },
+  {
+   "id": "backpack_predict",
+   "now": "2026-11-12 18:00",
+   "q": "Will the backpack probably be on the couch tomorrow around noon?",
+   "gold": "Probably yes. It was on the couch on the one Friday so far (Fri 11-06 morning) and follows a Mon/Wed/Fri pattern (Mon 11-02, Wed 11-04, Fri 11-06, Mon 11-09), though it skipped yesterday (Wed 11-11).",
+   "key": [
+    "probably yes",
+    "because it is there on Fridays / Mon-Wed-Fri pattern"
+   ],
+   "kind": "predict"
+  },
+  {
+   "id": "box_pattern",
+   "now": "2026-11-12 18:00",
+   "q": "How long do delivery boxes usually stay by the podium, and when do they show up?",
+   "gold": "Less than a day. A box by the podium was seen Tue 11-03 afternoon, Thu 11-05 afternoon and Thu 11-12 afternoon; the podium was empty the next morning after Thu 11-05 (Fri 11-06 10:00) and on Thu 11-05 morning after the Tuesday box. They come on Tuesdays and Thursdays.",
+   "key": [
+    "under a day / gone by the next morning",
+    "they come on Tuesdays and Thursdays"
+   ],
+   "kind": "pattern"
+  },
+  {
+   "id": "box_weekend",
+   "now": "2026-11-14 15:00",
+   "q": "Is there a box by the podium right now? Is that normal?",
+   "gold": "Can't confirm it right now: the podium hasn't been in view today. A box was there from Thu 11-12 (seen 16:00) and was still there Fri 11-13 16:07, its last sighting. That's unusual: boxes there are normally gone by the next morning.",
+   "key": [
+    "can't confirm now: the podium hasn't been in view today (last seen Fri 11-13 afternoon)",
+    "the Thursday box was still there on Friday afternoon",
+    "unusual: boxes are normally gone by the next morning"
+   ],
+   "kind": "anomaly"
+  },
+  {
+   "id": "toolbox_since",
+   "now": "2026-11-13 17:00",
+   "q": "When did the red toolbox first show up on the workbench, and is it still there?",
+   "gold": "First seen Wed 11-04 16:07; there is no earlier clear view of the workbench, so the exact arrival can't be pinned down (the Tue 11-03 16:04 frame counted as a workbench view shows a green tool chest, not clearly the workbench). It was there every time the workbench was in view after that (Thu 11-05 10:05, Mon 11-09 16:00). The workbench hasn't been in view since Monday, so it's probably still there but not confirmed.",
+   "key": [
+    "first seen Wed 11-04 16:07",
+    "probably still there: last seen Mon 11-09, not seen since"
+   ],
+   "kind": "since"
+  },
+  {
+   "id": "umbrella_regular",
+   "now": "2026-11-14 15:00",
+   "q": "Is the umbrella by the door a regular thing? When has it been there?",
+   "gold": "No regular pattern: it was seen only once, Tue 11-10 at 16:00. The door was in view without it on Tue 11-03, Wed 11-04, Mon 11-09 and Fri 11-13.",
+   "key": [
+    "seen only on Tue 11-10",
+    "not a regular pattern (door seen without it on other days)"
+   ],
+   "kind": "pattern"
+  },
+  {
+   "id": "week2_changes",
+   "now": "2026-11-14 15:00",
+   "q": "What was different this week (from Mon 11-09) compared with last week, around the couch, the podium and the workbench?",
+   "gold": "The backpack didn't come on Wednesday 11-11 (couch seen without it). Thursday's delivery box was still by the podium on Friday afternoon instead of going by the next morning. The red toolbox that arrived last week (Wed 11-04) was still on the workbench on Monday 11-09.",
+   "key": [
+    "backpack missing Wednesday 11-11",
+    "Thursday's box still there Friday",
+    "the toolbox on the workbench (arrived last week, still there Monday)"
+   ],
+   "kind": "change"
+  },
+  {
+   "id": "backpack_unknown",
+   "now": "2026-11-04 12:00",
+   "q": "Is the backpack on the couch right now?",
+   "gold": "Can't tell for sure: the couch hasn't been in view today (this morning's patrol didn't see it). It was there on Monday 11-02, the only day so far it's been seen.",
+   "key": [
+    "can't confirm: the couch hasn't been seen today"
+   ],
+   "kind": "unknown"
+  }
+ ]
+}

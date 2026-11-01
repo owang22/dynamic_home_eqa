@@ -47,13 +47,26 @@ MAX_TURNS = 10
 CAM_HFOV = V.CAM_HFOV
 
 # ---------------------------------------------------------------- memory
-RECS = sorted(G.records("current_map"), key=lambda r: r["t"])
-_man = json.loads((PILOT / "manifest.json").read_text())
-_ed = {m["id"]: m for m in _man["frames"] if m.get("seen") and "error" not in m["seen"]}
-for r in RECS:
-    if r["id"] in _ed:
-        r["seen"], r["path"] = _ed[r["id"]]["seen"], _ed[r["id"]]["path"]
-BYID = {r["id"]: r for r in RECS}
+RECS, BYID, MULTI = [], {}, False
+
+
+def use_memory(path=None):
+    """The pilot1 planted run (default), or a memory.jsonl (e.g. a routines world). Memories longer than six days
+    show dates with weekdays, and days are named like "Mon 11-02"."""
+    global RECS, BYID, MULTI
+    if path:
+        RECS = sorted((json.loads(l) for l in Path(path).read_text().splitlines()), key=lambda r: r["t"])
+    else:
+        RECS = sorted(G.records("current_map"), key=lambda r: r["t"])
+        man = json.loads((PILOT / "manifest.json").read_text())
+        ed = {m["id"]: m for m in man["frames"] if m.get("seen") and "error" not in m["seen"]}
+        for r in RECS:
+            if r["id"] in ed:
+                r["seen"], r["path"] = ed[r["id"]]["seen"], ed[r["id"]]["path"]
+    BYID = {r["id"]: r for r in RECS}
+    MULTI = RECS[-1]["t"] - RECS[0]["t"] > 6 * 86400
+
+
 PLACES = {k: ((p["target"]["x"], p["target"]["y"]) if p.get("target") else (p["x"], p["y"])) for k, p in M.places().items()}
 
 
@@ -62,7 +75,24 @@ def heading(r):
 
 
 def when(t):
-    return dt.datetime.fromtimestamp(t).strftime("%a %H:%M")
+    return dt.datetime.fromtimestamp(t).strftime("%a %m-%d %H:%M" if MULTI else "%a %H:%M")
+
+
+def hm(t):
+    return dt.datetime.fromtimestamp(t).strftime("%H:%M")
+
+
+def day_of(t):
+    return dt.datetime.fromtimestamp(t).strftime("%a %m-%d" if MULTI else "%a")
+
+
+def day_match(t, day):
+    """day is a weekday ("Mon", "monday"; every such day) or a date ("11-02", "2026-11-02", "Mon 11-02")."""
+    d = str(day or "").strip().lower()
+    m = re.search(r"(\d{1,2})-(\d{1,2})$", re.sub(r"^.*?(\d{1,2}-\d{1,2})\b.*$", r"\1", d))
+    if m:
+        return dt.datetime.fromtimestamp(t).strftime("%m-%d") == f"{int(m.group(1)):02d}-{int(m.group(2)):02d}"
+    return bool(d) and dt.datetime.fromtimestamp(t).strftime("%a").lower() == d[:3]
 
 
 def near_place(x, y):
@@ -91,27 +121,28 @@ class Memory:
         self.recs = [r for r in RECS if r["t"] <= now]
         self.days = []
         for r in self.recs:
-            d = dt.datetime.fromtimestamp(r["t"]).strftime("%a")
+            d = day_of(r["t"])
             if not self.days or self.days[-1][0] != d:
                 self.days.append([d, r["t"], r["t"]])
             self.days[-1][2] = r["t"]
 
     def active(self):
-        return ", ".join(f"{d} {when(a)[4:]}-{when(b)[4:]}" for d, a, b in self.days)
+        return ", ".join(f"{d} {hm(a)}-{hm(b)}" for d, a, b in self.days)
 
     def _t(self, s):
-        """'Fri 15:30' -> epoch, or None."""
+        """'Fri 15:30' or 'Mon 11-02 15:30' -> epoch, or None (a bare weekday means the latest such day)."""
         if not s:
             return None
         m = re.search(r"(\d{1,2}):(\d{2})", str(s))
-        g = next((d for d in self.days if d[0].lower() == str(s).strip()[:3].lower()), None)
+        dpart = str(s)[:m.start()].strip() if m else ""
+        g = next((d for d in self.days[::-1] if day_match(d[1], dpart)), None)
         if not (m and g):
             return None
         base = dt.datetime.fromtimestamp(g[1])
         return base.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0).timestamp()
 
     def _keep(self, r, day=None, frm=None, to=None):
-        if day and not when(r["t"]).lower().startswith(str(day).lower()[:3]):
+        if day and not day_match(r["t"], day):
             return False
         a, b = self._t(frm), self._t(to)
         return not ((a and r["t"] < a) or (b and r["t"] > b))
@@ -121,7 +152,7 @@ class Memory:
         if not ws:
             raise ValueError("give at least one word")
         hits = [r for r in self.recs if all(w in text_of(r) for w in ws) and self._keep(r, day, kw.get("from"), kw.get("to"))]
-        per = Counter(when(r["t"])[:3] for r in hits)
+        per = Counter(day_of(r["t"]) for r in hits)
 
         def matched(r):
             o = next((o for o in (r.get("seen") or {}).get("objects", [])
@@ -163,19 +194,19 @@ class Memory:
             for t in [t for t in ts if a <= t <= b] + [None]:
                 tt = b if t is None else t
                 if tt - last >= 600:
-                    gaps.append(f"{d} {when(last)[4:]}-{when(tt)[4:]} ({round((tt - last) / 60)} min)")
+                    gaps.append((last, f"{d} {hm(last)}-{hm(tt)} ({round((tt - last) / 60)} min)"))
                 if t is not None:
                     last = t
         return gaps
 
     def _report(self, ids, x, y, day, cone=None):
         ps = self._passes(ids, x, y, cone)
-        keep = lambda t: not day or when(t).lower().startswith(str(day).lower()[:3])  # noqa: E731
+        keep = lambda t: not day or day_match(t, day)  # noqa: E731
         return {"pictures": sum(1 for i in ids if keep(BYID[i]["t"])),
-                "visits": [{"from": when(p["t0"]), "to": when(p["t1"])[4:], "pictures": len(p["ids"]),
+                "visits": [{"from": when(p["t0"]), "to": hm(p["t1"]), "pictures": len(p["ids"]),
                             "example_id": p["ids"][len(p["ids"]) // 2], "named_there": p["things"]}
                            for p in ps if keep(p["t0"])][-25:],
-                "out_of_view_10min_plus": [g for g in self._gaps(ids) if not day or g.lower().startswith(str(day).lower()[:3])],
+                "out_of_view_10min_plus": [g for t, g in self._gaps(ids) if keep(t)][-30:],
                 "dog_active": self.active()}
 
     def spot_history(self, place=None, x=None, y=None, day=None):
@@ -224,7 +255,7 @@ def in_cone(c, r, across):
 
 # ---------------------------------------------------------------- prompt
 TOOLS_DOC = """Tools (all see only pictures taken up to now):
-- search_memory {"words": "...", "day": "Fri", "from": "Fri 15:30", "to": "Fri 18:00"}: pictures whose description mentions ALL the words (object names, colours, summary, notes about people). day/from/to optional. Returns match counts per day and the newest 20 matches.
+- search_memory {"words": "...", "day": "DAY", "from": "DAY 15:30", "to": "DAY 18:00"}: pictures whose description mentions ALL the words (object names, colours, summary, notes about people). day/from/to optional. Returns match counts per day and the newest 20 matches.
 - spot_history {"place": "<named place>"} or {"x": .., "y": ..}, optional "day": every visit when that spot was inside the camera's view and not blocked by walls or furniture, what the describer named at that spot on each visit, and stretches of 10+ minutes when it was out of view while the dog was active. Use it to tell "not seen" from "not there".
 - view_history {"x": .., "y": .., "heading_deg": .., "range_m": 3.5}, optional "day": pictures that looked at that view (a camera at x,y facing heading_deg, 0 = +x, counter-clockwise), visits, what was named inside it, stretches when nothing looked at it.
 - read_picture {"id": "..."}: one picture's full description, camera pose and nearest place."""
@@ -233,9 +264,9 @@ TOOLS_DOC = """Tools (all see only pictures taken up to now):
 def brief(mem):
     return f"""You answer questions about what a Unitree Go2 robot dog saw in a university robotics lab, using its picture memory. The dog walks around a mapped lab (about 15 x 12 m; x, y in metres; headings in degrees, 0 = +x, counter-clockwise). Its camera is 0.4 m above the floor with a 79 degree lens; pictures are 640x360. A vision model wrote a description of every picture; descriptions can miss things or be wrong.
 Named places (x, y): {", ".join(f"{k} ({v[0]:.1f}, {v[1]:.1f})" for k, v in PLACES.items())}.
-It is now {dt.datetime.fromtimestamp(mem.now).strftime("%a %Y-%m-%d %H:%M")}. The memory starts Fri 2026-10-23 15:16. The dog was active: {mem.active()}; nothing was recorded outside those times.
+It is now {dt.datetime.fromtimestamp(mem.now).strftime("%a %Y-%m-%d %H:%M")}. The memory starts {dt.datetime.fromtimestamp(RECS[0]["t"]).strftime("%a %Y-%m-%d %H:%M")}. The dog was active: {mem.active()}; nothing was recorded outside those times.
 
-{TOOLS_DOC}
+{TOOLS_DOC.replace("DAY", day_of(mem.recs[-1]["t"]) if mem.recs else "Fri")}
 
 Each turn, reply with ONLY one JSON object, one of:
 {{"tool": "<name>", "args": {{...}}}}
@@ -249,6 +280,8 @@ def parse_json(text):
     if not text:
         return None
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    if "</think>" in text:                    # the server can drop the opening tag: keep what follows the reasoning
+        text = text.rsplit("</think>", 1)[1]
     for m in [re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)]:
         if m:
             try:
@@ -276,7 +309,37 @@ def small_jpg(path, width=640):
 
 
 # ---------------------------------------------------------------- models
+QWEN_MAX_IMAGES = 2   # the H100 vLLM server takes at most 2 images per prompt
+
+
+def tile(images, n_out):
+    """Stack pictures top to bottom into n_out images, each tile labelled with its picture number."""
+    from PIL import ImageDraw
+    per = -(-len(images) // n_out)
+    out, k = [], 0
+    for g in range(0, len(images), per):
+        ims = [Image.open(io.BytesIO(b)).convert("RGB") for b in images[g:g + per]]
+        canvas = Image.new("RGB", (max(i.width for i in ims), sum(i.height for i in ims)), "black")
+        y = 0
+        for im in ims:
+            k += 1
+            canvas.paste(im, (0, y))
+            d = ImageDraw.Draw(canvas)
+            d.rectangle([0, y, 118, y + 26], fill="black")
+            d.text((6, y + 6), f"picture {k}", fill="white")
+            y += im.height
+        b = io.BytesIO()
+        canvas.save(b, "JPEG", quality=88)
+        out.append(b.getvalue())
+    return out
+
+
 def call_qwen(prompt, images, log):
+    if len(images) > QWEN_MAX_IMAGES:
+        per = -(-len(images) // QWEN_MAX_IMAGES)
+        prompt += (f"\n\n(The {len(images)} pictures are stacked top to bottom, {per} per attached image, each labelled "
+                   f"'picture N' in its top-left corner.)")
+        images = tile(images, QWEN_MAX_IMAGES)
     content = [{"type": "text", "text": prompt}] + [
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b).decode()}} for b in images]
     body = {"model": QWEN_MODEL, "temperature": 0, "max_tokens": 6000, "messages": [{"role": "user", "content": content}]}
@@ -292,7 +355,7 @@ def call_qwen(prompt, images, log):
                 log(f"qwen 503 (no free GPU), retry in 120 s")
                 time.sleep(120)
                 continue
-            raise
+            raise RuntimeError(f"HTTP {e.code}: {e.read()[:300]!r}")
     msg = out["choices"][0]["message"]
     return msg.get("content") or "", {"seconds": round(time.time() - t0, 1), "usage": out.get("usage"),
                                       "reasoning_chars": len(msg.get("reasoning_content") or msg.get("reasoning") or "")}
@@ -375,7 +438,9 @@ def answer(model, q, log):
 
 
 def run(model, qfile, run_name, only=None, workers=3):
-    qs = json.loads(Path(qfile).read_text())["questions"]
+    qd = json.loads(Path(qfile).read_text())
+    use_memory(DATA / qd["memory"] if qd.get("memory") else None)
+    qs = qd["questions"]
     if only:
         qs = [q for q in qs if q["id"] in only]
     out = DATA / "qa" / run_name / model
