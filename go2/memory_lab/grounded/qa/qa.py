@@ -48,6 +48,8 @@ CAM_HFOV = V.CAM_HFOV
 
 # ---------------------------------------------------------------- memory
 RECS, BYID, MULTI = [], {}, False
+NO_LOOK = False        # text-only memories (objects written into descriptions, not pictures): no look_at
+HINT = ""              # optional sentence added to the brief (an intervention, e.g. that the lab has weekly routines)
 
 
 def use_memory(path=None):
@@ -232,6 +234,35 @@ class Memory:
         ids = sorted((i for i, n in cnt.items() if n >= 0.4 * len(pts)), key=lambda i: BYID[i]["t"])
         return self._report(ids, c["x"], c["y"], day, cone=c)
 
+    def patrol_table(self, place, words):
+        """One line per patrol half-day (AM/PM) the dog was active: was the place in view, and was something matching
+        all the words named at that spot."""
+        key = str(place).replace(" ", "_")
+        if key not in PLACES:
+            raise ValueError("unknown place; use one of: " + ", ".join(PLACES))
+        x, y = PLACES[key]
+        ws = [w for w in re.split(r"[\s,]+", str(words).lower()) if len(w) > 1]
+        ids = sorted((i for i, *_ in V.seen_by(x, y, self.recs)), key=lambda i: BYID[i]["t"])
+        slots = {}
+        for r in self.recs:
+            slots.setdefault((day_of(r["t"]), "AM" if dt.datetime.fromtimestamp(r["t"]).hour < 12 else "PM"), [])
+        for i in ids:
+            r = BYID[i]
+            off = (math.degrees(math.atan2(y - r["y"], x - r["x"])) - heading(r) + 540) % 360 - 180
+            a = 0.5 - off / CAM_HFOV
+            hit = any(abs((o.get("across") if o.get("across") is not None else -9) - a) <= 0.12
+                      and all(w in f"{o.get('colour', '')} {o.get('name', '')}".lower() for w in ws)
+                      for o in (r.get("seen") or {}).get("objects", []))
+            slots[(day_of(r["t"]), "AM" if dt.datetime.fromtimestamp(r["t"]).hour < 12 else "PM")].append((r["t"], hit))
+        rows = []
+        for (d, sl), v in slots.items():
+            if not v:
+                rows.append(f"{d} {sl}: not in view")
+            else:
+                k = sum(h for _, h in v)
+                rows.append(f"{d} {sl}: in view {hm(v[0][0])}-{hm(v[-1][0])}, {len(v)} pictures, '{' '.join(ws)}' named at the spot in {k}")
+        return {"place": key, "words": ws, "rows": rows}
+
     def read_picture(self, id):  # noqa: A002
         r = BYID.get(str(id))
         if not r or r["t"] > self.now:
@@ -258,22 +289,26 @@ TOOLS_DOC = """Tools (all see only pictures taken up to now):
 - search_memory {"words": "...", "day": "DAY", "from": "DAY 15:30", "to": "DAY 18:00"}: pictures whose description mentions ALL the words (object names, colours, summary, notes about people). day/from/to optional. Returns match counts per day and the newest 20 matches.
 - spot_history {"place": "<named place>"} or {"x": .., "y": ..}, optional "day": every visit when that spot was inside the camera's view and not blocked by walls or furniture, what the describer named at that spot on each visit, and stretches of 10+ minutes when it was out of view while the dog was active. Use it to tell "not seen" from "not there".
 - view_history {"x": .., "y": .., "heading_deg": .., "range_m": 3.5}, optional "day": pictures that looked at that view (a camera at x,y facing heading_deg, 0 = +x, counter-clockwise), visits, what was named inside it, stretches when nothing looked at it.
-- read_picture {"id": "..."}: one picture's full description, camera pose and nearest place."""
+- read_picture {"id": "..."}: one picture's full description, camera pose and nearest place.{TABLE}"""
+TABLE_DOC = """
+- patrol_table {"place": "<named place>", "words": "..."}: one line per morning (AM) and afternoon (PM) the dog was active, from the start of the memory: whether the place was in view, and in how many of those pictures something matching all the words was named at that spot."""
+TOOL_TABLE = False
 
 
 def brief(mem):
+    look = "" if NO_LOOK else '{"look_at": ["<picture id>", ...]}   (up to 6; you are shown those pictures on your next turn)\n'
+    notes = "" if NO_LOOK else ('On the turn right after you are shown pictures, also include "picture_notes": "<what you see '
+                                'in each picture that matters>"; later turns keep only these notes, not the pictures.\n')
     return f"""You answer questions about what a Unitree Go2 robot dog saw in a university robotics lab, using its picture memory. The dog walks around a mapped lab (about 15 x 12 m; x, y in metres; headings in degrees, 0 = +x, counter-clockwise). Its camera is 0.4 m above the floor with a 79 degree lens; pictures are 640x360. A vision model wrote a description of every picture; descriptions can miss things or be wrong.
 Named places (x, y): {", ".join(f"{k} ({v[0]:.1f}, {v[1]:.1f})" for k, v in PLACES.items())}.
-It is now {dt.datetime.fromtimestamp(mem.now).strftime("%a %Y-%m-%d %H:%M")}. The memory starts {dt.datetime.fromtimestamp(RECS[0]["t"]).strftime("%a %Y-%m-%d %H:%M")}. The dog was active: {mem.active()}; nothing was recorded outside those times.
+{HINT + chr(10) if HINT else ""}It is now {dt.datetime.fromtimestamp(mem.now).strftime("%a %Y-%m-%d %H:%M")}. The memory starts {dt.datetime.fromtimestamp(RECS[0]["t"]).strftime("%a %Y-%m-%d %H:%M")}. The dog was active: {mem.active()}; nothing was recorded outside those times.
 
-{TOOLS_DOC.replace("DAY", day_of(mem.recs[-1]["t"]) if mem.recs else "Fri")}
+{TOOLS_DOC.replace("DAY", day_of(mem.recs[-1]["t"]) if mem.recs else "Fri").replace("{TABLE}", TABLE_DOC if TOOL_TABLE else "")}
 
 Each turn, reply with ONLY one JSON object, one of:
 {{"tool": "<name>", "args": {{...}}}}
-{{"look_at": ["<picture id>", ...]}}   (up to 6; you are shown those pictures on your next turn)
-{{"answer": "<your answer, under 120 words, citing picture ids in [brackets]>", "confidence": "high|medium|low", "evidence": ["<id>", ...]}}
-On the turn right after you are shown pictures, also include "picture_notes": "<what you see in each picture that matters>"; later turns keep only these notes, not the pictures.
-A search that finds nothing does not mean the thing was absent: check whether the spot was in view. Say "unknown" when the memory can't tell. You have at most {MAX_TURNS} turns; answer by the last one."""
+{look}{{"answer": "<your answer, under 120 words, citing picture ids in [brackets]>", "confidence": "high|medium|low", "evidence": ["<id>", ...]}}
+{notes}A search that finds nothing does not mean the thing was absent: check whether the spot was in view. Say "unknown" when the memory can't tell. You have at most {MAX_TURNS} turns; answer by the last one."""
 
 
 def parse_json(text):
@@ -374,10 +409,10 @@ def call_qwen(prompt, images, log):
                   "reasoning_chars": len(msg.get("reasoning_content") or msg.get("reasoning") or "")}
 
 
-def call_sonnet(prompt, images, log, paths=()):
+def call_sonnet(prompt, images, log, paths=(), model=SONNET):
     t0 = time.time()
     with tempfile.TemporaryDirectory() as td:
-        cmd = ["claude", "-p", "--model", SONNET, "--strict-mcp-config", "--output-format", "json"]
+        cmd = ["claude", "-p", "--model", model, "--strict-mcp-config", "--output-format", "json"]
         if images:
             files = []
             for k, b in enumerate(images):
@@ -398,7 +433,8 @@ def call_sonnet(prompt, images, log, paths=()):
                                    "turns": d.get("num_turns"), "is_error": d.get("is_error")}
 
 
-MODELS = {"sonnet": call_sonnet, "qwen27b": call_qwen}
+MODELS = {"sonnet": call_sonnet, "qwen27b": call_qwen,
+          "opus": lambda prompt, images, log: call_sonnet(prompt, images, log, model="claude-opus-5-5")}
 
 
 # ---------------------------------------------------------------- agent loop
@@ -427,12 +463,14 @@ def answer(model, q, log):
             continue
         notes = act.get("picture_notes")
         if "answer" in act:
-            return {"answer": act.get("answer"), "confidence": act.get("confidence"), "evidence": act.get("evidence"),
+            return {"answer": act.get("answer"), "value": act.get("value"), "confidence": act.get("confidence"), "evidence": act.get("evidence"),
                     "turns": turn, "trace": trace, "picture_notes": notes}
         line = f"{turn}. you: {json.dumps({k: v for k, v in act.items() if k != 'picture_notes'})}"
         if notes:
             line += f"\n   your picture notes: {notes}"
-        if "look_at" in act:
+        if "look_at" in act and NO_LOOK:
+            line += "\n   result: pictures can't be viewed in this memory; use the tools or answer"
+        elif "look_at" in act:
             ids = [str(i) for i in (act.get("look_at") or [])][:6]
             ok = [i for i in ids if i in BYID and BYID[i]["t"] <= now]
             images = [small_jpg(BYID[i]["path"]) for i in ok]
@@ -440,7 +478,7 @@ def answer(model, q, log):
                      f"{round(heading(BYID[i]))} deg, {near_place(BYID[i]['x'], BYID[i]['y'])[1]} m from "
                      f"{near_place(BYID[i]['x'], BYID[i]['y'])[0]}" for k, i in enumerate(ok)]
             line += f"\n   result: showing {len(ok)} pictures next turn" + (f" (unknown ids dropped: {sorted(set(ids) - set(ok))})" if len(ok) < len(ids) else "")
-        elif act.get("tool") in ("search_memory", "spot_history", "view_history", "read_picture"):
+        elif act.get("tool") in ("search_memory", "spot_history", "view_history", "read_picture") + (("patrol_table",) if TOOL_TABLE else ()):
             try:
                 res = getattr(mem, act["tool"])(**(act.get("args") or {}))
             except Exception as e:  # noqa: BLE001

@@ -179,11 +179,12 @@ Be strict; this is a quality gate. Also: did the edit change anything else notic
 Reply with only JSON: {{"objects": {{{keys}}}, "other_changes": "<none, or what>"}}"""
 
 
-def check(orig, edited, objs):
+def check(orig, edited, objs, objects=None):
     """Sonnet compares original and edit: each object present and at its landmark? -> {obj: bool}, raw reply."""
     sys.path.insert(0, str(HERE / "qa"))
     import qa as Q
-    want = "; ".join(f"{o}: {OBJECTS[o][1]}" for o in objs)
+    objects = objects or OBJECTS
+    want = "; ".join(f"{o}: {objects[o][1]}" for o in objs)
     keys = ", ".join(f'"{o}": {{"added_count": n, "visible": true/false, "at_place": true/false, "same_depth": true/false, "size_ok": true/false}}' for o in objs)
     text, meta = Q.call_sonnet(CHECK.format(want=want, keys=keys), [Q.small_jpg(orig), Q.small_jpg(edited)], print)
     d = Q.parse_json(text) or {}
