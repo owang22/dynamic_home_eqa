@@ -525,6 +525,41 @@ def make_questions(w, wname, rng):
     return qs
 
 
+def predict_set(src, name):
+    """Every prediction a world allows (tomorrow 10:00 and 16:00 after each evening of the last week, where the memory
+    has seen that weekday and patrol before), for the weekly objects: more items for the prediction contrasts."""
+    root = OUT / name
+    root.mkdir(parents=True, exist_ok=True)
+    allq = []
+    for f in sorted((OUT / src).glob("w??.json")):
+        shutil.copy2(f, root / f.name)
+        w = json.loads(f.read_text())
+        for o in OBJECTS:
+            if w["spec"][o]["kind"] not in ("weekly_days", "weekly_pm", "mornings"):
+                continue
+            for d in range(LASTW, LASTW + 5):
+                nd = START + dt.timedelta(days=d + 1)
+                if nd.weekday() > 4:
+                    continue
+                now = at(d, "18:00")
+                vs = visits(w, o, now)
+                for hm_, slot in (("10:00", "AM"), ("16:00", "PM")):
+                    prior = [v for v in vs if v["wd"] == nd.weekday() and v["slot"] == slot]
+                    if not prior or not vs:
+                        continue
+                    g = sum(v["state"] for v in prior) * 2 > len(prior)
+                    rec = vs[-1]["state"]
+                    tt = dt.datetime.combine(nd, dt.time(*map(int, hm_.split(":")))).timestamp()
+                    allq.append({"id": f"{f.stem}_{o}_predict_{nd:%a}{slot}", "world": f.stem, "obj": o, "kind": "predict",
+                                 "routine": w["spec"][o]["kind"], "now": dt.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"),
+                                 "q": f"Will {OBJECTS[o][3]} be there tomorrow at {hm_}, during the patrol? {VALUE['predict']}",
+                                 "gold": "yes" if g else "no", "recency": "yes" if rec else "no", "conflict": g != rec,
+                                 "truth": "yes" if o in present(w["events"], tt) else "no", "prior_obs": len(prior)})
+    (root / "questions.json").write_text(json.dumps({"note": f"every prediction in {src}", "questions": allq}, indent=1))
+    print(f"{name}: {len(allq)} predictions, {sum(q['conflict'] for q in allq)} where routine and last state disagree; "
+          f"gold {dict(Counter(q['gold'] for q in allq))}")
+
+
 def questions(name, seed=7):
     root = OUT / name
     rng = random.Random(seed)
@@ -540,7 +575,7 @@ def questions(name, seed=7):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["bank", "status", "worlds", "questions", "memory"])
+    ap.add_argument("cmd", choices=["bank", "status", "worlds", "questions", "memory", "predict_set"])
     ap.add_argument("--world", default="")
     ap.add_argument("--n", type=int, default=8)
     ap.add_argument("--name", default="text1", help="set of worlds: text1 (no bank, every unambiguous frame kept) or img1")
@@ -558,6 +593,8 @@ if __name__ == "__main__":
         worlds(a.n, a.bank, a.name, a.shift)
     elif a.cmd == "questions":
         questions(a.name)
+    elif a.cmd == "predict_set":
+        predict_set(a.world, a.name)
     elif a.cmd == "memory":
         for f in sorted((OUT / a.name).glob("w??.json")):
             if not a.world or f.stem == a.world:

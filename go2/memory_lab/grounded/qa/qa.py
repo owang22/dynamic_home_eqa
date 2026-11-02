@@ -161,7 +161,9 @@ class Memory:
                       if any(w in f"{o.get('colour', '')} {o.get('name', '')}".lower() for w in ws)), None)
             return f"{o.get('colour')} {o.get('name')} on {o.get('on')}" if o else None
         return {"matches": len(hits), "per_day": dict(per),
-                "newest": [dict(short(r), matched_object=matched(r)) for r in hits[-20:][::-1]]}
+                "newest": [dict(short(r), matched_object=matched(r)) for r in hits[-20:][::-1]]} if not FULL_HISTORY else {
+            "matches": len(hits), "per_day": dict(per),
+            "all_oldest_first": [f"{r['id']} {when(r['t'])} near {near_place(r['x'], r['y'])[0]}: {matched(r) or ''}" for r in hits[-150:]]}
 
     def _passes(self, ids, x, y, cone=None):
         out, cur = [], None
@@ -207,8 +209,8 @@ class Memory:
         return {"pictures": sum(1 for i in ids if keep(BYID[i]["t"])),
                 "visits": [{"from": when(p["t0"]), "to": hm(p["t1"]), "pictures": len(p["ids"]),
                             "example_id": p["ids"][len(p["ids"]) // 2], "named_there": p["things"]}
-                           for p in ps if keep(p["t0"])][-25:],
-                "out_of_view_10min_plus": [g for t, g in self._gaps(ids) if keep(t)][-30:],
+                           for p in ps if keep(p["t0"])][-(10 ** 6 if FULL_HISTORY else 25):],
+                "out_of_view_10min_plus": [g for t, g in self._gaps(ids) if keep(t)][-(10 ** 6 if FULL_HISTORY else 30):],
                 "dog_active": self.active()}
 
     def spot_history(self, place=None, x=None, y=None, day=None):
@@ -293,6 +295,7 @@ TOOLS_DOC = """Tools (all see only pictures taken up to now):
 TABLE_DOC = """
 - patrol_table {"place": "<named place>", "words": "..."}: one line per morning (AM) and afternoon (PM) the dog was active, from the start of the memory: whether the place was in view, and in how many of those pictures something matching all the words was named at that spot."""
 TOOL_TABLE = False
+FULL_HISTORY = False   # tools return all of history (one line per match / visit) instead of the newest 20 / 25
 
 
 def brief(mem):
@@ -483,7 +486,7 @@ def answer(model, q, log):
                 res = getattr(mem, act["tool"])(**(act.get("args") or {}))
             except Exception as e:  # noqa: BLE001
                 res = {"error": str(e)[:200]}
-            line += "\n   result: " + json.dumps(res)[:6000]
+            line += "\n   result: " + json.dumps(res)[:24000 if FULL_HISTORY else 6000]
         else:
             line += "\n   result: unknown action; use tool, look_at or answer"
         steps.append(line)

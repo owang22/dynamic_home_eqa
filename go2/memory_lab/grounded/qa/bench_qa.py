@@ -36,6 +36,13 @@ LAND = {"backpack": "the couch", "box": "the podium", "umbrella": "the outside d
 ROUTINE_HINT = ("Things in this lab often follow weekly routines (the same weekdays, the same time of day), and routines "
                 "sometimes break. When the log supports a routine, use it.")
 
+ROUTINE_HINT2 = ("Things in this lab often follow weekly routines (the same weekdays, the same time of day), and routines "
+                 "change: when the most recent week contradicts an older pattern, go with the recent one. When the log "
+                 "supports a routine, use it.")
+
+CAREFUL = ("Read the whole log before answering. Weigh every entry, not only the most recent ones, and check your answer "
+           "against the log once more before you reply.")
+
 ORACLE = """You answer questions about what a Unitree Go2 robot dog saw in a university robotics lab. The dog patrols the lab at set times (weekdays about 10:00 and 16:00, Saturdays 14:00; nothing is recorded outside patrols). Below is a log of every patrol up to now for one spot, {land}: whether that spot was in the camera's view during the patrol, and if so in how many of those pictures {obj} was there. Treat the log as exactly right; when the spot was not in view the log doesn't know what was there.
 It is now {now}.
 
@@ -101,6 +108,10 @@ def ask(model, cond, q, w, by):
                                log=log, q=q["q"])
         if cond == "oracle_hint":
             prompt = prompt.replace("\nIt is now", "\n" + ROUTINE_HINT + "\nIt is now")
+        if cond == "oracle_hint2":         # the routine hint plus: routines change, recent weeks win
+            prompt = prompt.replace("\nIt is now", "\n" + ROUTINE_HINT2 + "\nIt is now")
+        if cond == "oracle_careful":       # control for the hint: as long, says nothing about routines
+            prompt = prompt.replace("\nIt is now", "\n" + CAREFUL + "\nIt is now")
     else:
         prompt = DESC.format(land=LAND[o], now=dt.datetime.fromtimestamp(now).strftime("%a %Y-%m-%d %H:%M"),
                              log=desc_log(w, o, now, by), q=q["q"])
@@ -118,9 +129,10 @@ def run(model, cond, qset, workers, kinds=None, worlds=None):
     out = OUTQ / qset / f"{model}_{cond}"
     out.mkdir(parents=True, exist_ok=True)
     ws, by = {}, {r["id"]: r for r in B.recs()}
-    if cond in ("agent", "agent_hint", "agent_table"):
+    if cond in ("agent", "agent_hint", "agent_table", "agent_full"):
         Q.HINT = ROUTINE_HINT if cond == "agent_hint" else ""
         Q.TOOL_TABLE = cond == "agent_table"
+        Q.FULL_HISTORY = cond == "agent_full"
         return run_agent(model, qset, qs, out, workers)
 
     def one(q):
@@ -234,6 +246,41 @@ def baseline(q, w, kind_major):
     return kind_major[q["kind"]], rec, fr
 
 
+def bayes(q, w, eps=0.1):
+    """Ideal observer for predict / expected: posterior over routines 'there on weekday set S at times T' (S any subset
+    of Mon-Sat, T in AM / PM / both), uniform prior, each observation off the routine with probability eps (breaks).
+    -> P(there) at the asked weekday and patrol, from observations before `now` (before today for expected)."""
+    import itertools
+    now = dt.datetime.strptime(q["now"], "%Y-%m-%d %H:%M").timestamp()
+    if q["kind"] == "expected":
+        day0 = dt.datetime.fromtimestamp(now).replace(hour=0, minute=0).timestamp()
+        obs = B.visits(w, q["obj"], day0)
+        today = [v for v in B.visits(w, q["obj"], now) if v["t0"] >= day0]
+        if not today:
+            return None
+        target = (today[-1]["wd"], today[-1]["slot"])
+    else:
+        obs = B.visits(w, q["obj"], now)
+        nd = dt.date.fromtimestamp(now) + dt.timedelta(days=1)
+        target = (nd.weekday(), "AM" if "10:00" in q["q"] else "PM")
+    num = den = 0.0
+    for k in range(1, 7):
+        for S in itertools.combinations(range(6), k):
+            for T in (("AM",), ("PM",), ("AM", "PM")):
+                like = 1.0
+                for v in obs:
+                    pred = v["wd"] in S and v["slot"] in T
+                    like *= (1 - eps) if pred == v["state"] else eps
+                den += like
+                num += like * (target[0] in S and target[1] in T)
+    p = num / den if den else 0.5
+    if q["kind"] == "expected":
+        st = today[-1]["state"]
+        pe = p if st else 1 - p                 # probability the routine predicted what was seen
+        return "expected" if pe > 0.65 else "unexpected" if pe < 0.35 else "cant_tell"
+    return "yes" if p > 0.65 else "no" if p < 0.35 else "unsure"
+
+
 def grade(qset):
     qs = {q["id"]: q for q in json.loads((B.OUT / qset / "questions.json").read_text())["questions"]}
     major = {}
@@ -247,6 +294,9 @@ def grade(qset):
         rows.append({"cond": "majority", "id": q["id"], "kind": q["kind"], "score": score(q, m), "value": m})
         rows.append({"cond": "recency", "id": q["id"], "kind": q["kind"], "score": score(q, r), "value": r})
         rows.append({"cond": "frequency", "id": q["id"], "kind": q["kind"], "score": score(q, fr), "value": fr})
+        if q["kind"] in ("predict", "expected"):
+            bv = bayes(q, ws[q["world"]])
+            rows.append({"cond": "bayes", "id": q["id"], "kind": q["kind"], "score": score(q, bv), "value": bv})
     for d in sorted((OUTQ / qset).glob("*_*")):
         for f in sorted(d.glob("*.json")):
             a = json.loads(f.read_text())
@@ -255,7 +305,7 @@ def grade(qset):
                 rows.append({"cond": d.name, "id": a["id"], "kind": q["kind"], "score": score(q, a.get("value")), "value": a.get("value")})
     (OUTQ / qset / "grades.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     kinds = sorted({q["kind"] for q in qs.values()})
-    conds = sorted({r["cond"] for r in rows}, key=lambda c: (c not in ("majority", "recency", "frequency"), c))
+    conds = sorted({r["cond"] for r in rows}, key=lambda c: (c not in ("majority", "recency", "frequency", "bayes"), c))
     print(f"{'cond':22s} {'all':>9s} " + " ".join(f"{k[:9]:>9s}" for k in kinds))
     for c in conds:
         rs = [r for r in rows if r["cond"] == c]
@@ -264,7 +314,7 @@ def grade(qset):
 
 
 
-def summary(sets=("text1", "text2")):
+def summary(sets=("text1", "text2", "text3", "text1p", "text3p", "text2b")):
     """summary.json for the page: per set x condition x kind, mean score with a world-clustered bootstrap 95% CI; for
     predict questions, which rule each committed answer agrees with."""
     import random as _r
@@ -323,7 +373,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["run", "grade", "summary"])
     ap.add_argument("model", nargs="?", choices=list(Q.MODELS))
-    ap.add_argument("cond", nargs="?", choices=["blind", "oracle", "oracle_hint", "oracle_table", "desc", "agent", "agent_hint", "agent_table"])
+    ap.add_argument("cond", nargs="?", choices=["blind", "oracle", "oracle_hint", "oracle_hint2", "oracle_careful", "oracle_table", "desc", "agent", "agent_hint", "agent_table", "agent_full"])
     ap.add_argument("--set", default="text1")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--only", default="", help="question kinds")

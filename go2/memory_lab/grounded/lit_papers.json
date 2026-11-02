@@ -1,0 +1,90 @@
+[
+ {
+  "title": "SimLife (SimLife-BP)",
+  "year": 2026,
+  "link": "https://www.alphaxiv.org/abs/2609.19610",
+  "what": "Weekday rules like Mon/Wed/Fri planted in Sims 4 video; 1,439 questions with frequency, last-day and hypothesis-elimination baselines.",
+  "take": "Same finding: models follow frequency, not the rule, and don't update after a pattern shift (+25.6 pt gap).",
+  "differ": "Their pictures are rendered and their logs perfect; ours are the dog's real frames, described by a real VLM, with gaps."
+ },
+ {
+  "title": "HUMEMBR / PersonEQA",
+  "year": 2026,
+  "link": "https://www.alphaxiv.org/abs/2606.30404",
+  "what": "Real Spot robot, real office, 20 days; Qwen-VL captions plus memory tools; 200 questions.",
+  "take": "Closest real-robot system shape.",
+  "differ": "Routines are whatever people did, so a learned schedule can't be scored against known truth; ours are planted."
+ },
+ {
+  "title": "Perpetua* (predictive scene graphs)",
+  "year": 2026,
+  "link": "https://www.alphaxiv.org/abs/2605.00121",
+  "what": "Predicts object presence on receptacles from repeated observation, sim and a real lab every 2 h for 3 weeks; last-seen, FreMEn, HOMER baselines.",
+  "take": "The statistical side of 'will it be there tomorrow'.",
+  "differ": "No language agent or questions; no partial views as hard as a patrolling dog's."
+ },
+ {
+  "title": "ReMEmbR (NaVQA)",
+  "year": 2024,
+  "link": "https://www.alphaxiv.org/abs/2409.13682",
+  "what": "Captions + time + position in a vector DB; an LLM agent with retrieval tools; 210 expert questions on real robot clips.",
+  "take": "The template for our agent and its question types.",
+  "differ": "Clips up to ~20 minutes, no routines, no prediction, no blind floor."
+ },
+ {
+  "title": "WorldLines",
+  "year": 2026,
+  "link": "https://www.alphaxiv.org/abs/2606.18847",
+  "what": "Programmatic gold computed from a deterministic executor, 'hidden-until-observed' questions, a validated LLM judge (kappa 0.71).",
+  "take": "Gold computed from the log, not written by hand.",
+  "differ": "Text-only worlds."
+ },
+ {
+  "title": "MemDerive",
+  "year": 2026,
+  "link": "https://www.alphaxiv.org/abs/2610.25373",
+  "what": "Exact gold from symbolic rules; closed-book, full-context and oracle-support ladder; answerable / zero / unknown labels.",
+  "take": "The ladder of conditions used here.",
+  "differ": "Text event logs, no perception."
+ },
+ {
+  "title": "GEMS",
+  "year": 2026,
+  "link": "https://www.alphaxiv.org/abs/2610.33158",
+  "what": "Real revisits of 3 environments plus Habitat; change and presence questions, 31% negative; blind lower bound.",
+  "take": "Report a blind floor.",
+  "differ": "Hand-verified changes over 4 visits, not routines."
+ },
+ {
+  "title": "Ecrom (retrospective OV memory)",
+  "year": 2026,
+  "link": "https://www.alphaxiv.org/abs/2610.00330",
+  "what": "Separates 'observation opportunity' from presence so an unobserved episode carries no information.",
+  "take": "The formal version of our 'not in view' vs 'not there'.",
+  "differ": "Stationary placement distributions, no weekday or time-of-day structure."
+ },
+ {
+  "title": "OpenEQA",
+  "year": 2024,
+  "link": "https://open-eqa.github.io/",
+  "what": "1,600+ human questions over real scans; blind LLM baselines do surprisingly well.",
+  "take": "Why a blind floor matters.",
+  "differ": "Short episodes, static scenes."
+ },
+ {
+  "title": "EgoLife (EgoLifeQA)",
+  "year": 2025,
+  "link": "https://www.alphaxiv.org/abs/2503.03803",
+  "what": "A week of real egocentric video from 6 people; HabitInsight questions.",
+  "take": "Habit questions on real footage.",
+  "differ": "Gold is LLM-proposed and human-filtered; habits are not known in advance."
+ },
+ {
+  "title": "Predictive Red Teaming",
+  "year": 2025,
+  "link": "https://arxiv.org/abs/2502.06575",
+  "what": "Edits real robot images to predict policy failures, validated against 500+ hardware trials.",
+  "take": "Precedent for edited real images as an evaluation tool, and for checking edits against reality.",
+  "differ": "Policies, not memory."
+ }
+]

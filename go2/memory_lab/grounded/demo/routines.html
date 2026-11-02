@@ -92,17 +92,156 @@ table.cal td { width: 30px; height: 30px; padding: 0 }
 #zoom { position: fixed; inset: 0; background: rgba(0,0,0,.82); display: grid; place-items: center; z-index: 20; padding: 16px }
 #zoom img { max-width: min(96vw, 1100px); max-height: 90vh; border-radius: 4px }
 @media (max-width: 720px) { .ans { grid-template-columns: 1fr } h1 { font-size: 1.8rem } }
+/* bench sections */
+:root { --s-right: #2a78d6; --s-rec: #eb6834; --s-other: #1baf7a; --s-unsure: #b9c2bf; --base: #9aa6a2 }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --s-right: #3987e5; --s-rec: #d95926; --s-other: #199e70; --s-unsure: #4a5653; --base: #66736f } }
+:root[data-theme="dark"] { --s-right: #3987e5; --s-rec: #d95926; --s-other: #199e70; --s-unsure: #4a5653; --base: #66736f }
+.part { border-top: 2px solid var(--ink); padding-top: 18px; display: grid; gap: 8px }
+.part h2 { font-size: 1.8rem }
+.rq { padding: 18px; display: grid; gap: 12px; font-size: .95rem }
+.rq .big { font: 600 1.25rem var(--display); max-width: 70ch; text-wrap: pretty }
+.steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px }
+.steps > div { border: 1px solid var(--line); border-radius: 5px; padding: 10px; display: grid; gap: 4px; align-content: start; font-size: .84rem }
+.steps b { font: 600 .95rem var(--body) }
+.chart { padding: 14px; display: grid; gap: 10px; overflow-x: auto }
+.chart svg { display: block; max-width: 100% }
+.chart text { fill: var(--ink); font: 12px var(--body) }
+.chart text.m { fill: var(--muted); font: 11px var(--mono) }
+.chart .grid line { stroke: var(--line) }
+.tip { position: fixed; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: 5px;
+  padding: 6px 9px; font-size: .8rem; box-shadow: 0 2px 10px rgba(0,0,0,.12); z-index: 30; max-width: 280px }
+table.heat { border-collapse: collapse; font-size: .8rem; min-width: 640px }
+table.heat th, table.heat td { padding: 5px 7px; text-align: center; border-bottom: 1px solid var(--line) }
+table.heat th { font: 500 .72rem var(--mono); color: var(--muted) }
+table.heat td.l { text-align: left; white-space: nowrap }
+table.heat td.v { font: .78rem var(--mono); font-variant-numeric: tabular-nums }
+.keyrow { display: flex; flex-wrap: wrap; gap: 14px; font-size: .8rem; color: var(--muted) }
+.keyrow i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px }
+.cols2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px }
+.ex { padding: 14px; display: grid; gap: 8px; font-size: .86rem; min-width: 0 }
+.ex pre { margin: 0; font: .72rem/1.45 var(--mono); white-space: pre-wrap; max-height: 220px; overflow: auto; background: var(--bg); padding: 8px; border-radius: 4px }
+.lit { width: 100%; border-collapse: collapse; font-size: .84rem }
+.lit td, .lit th { text-align: left; vertical-align: top; padding: 8px; border-bottom: 1px solid var(--line) }
+.lit th { font: 500 .72rem var(--mono); color: var(--muted); text-transform: uppercase }
+.lit a { color: var(--accent) }
+ul.tight { margin: 0; padding-left: 18px; display: grid; gap: 6px; max-width: 80ch }
+@media (max-width: 720px) { .steps, .cols2 { grid-template-columns: 1fr } .lit td:nth-child(4) { display: none } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
 </style>
 
 <div class="wrap">
   <header class="lede">
-    <div class="eyebrow">Go2 memory lab &middot; routine run</div>
-    <h1>Two simulated weeks of routines in the dog's real pictures</h1>
-    <p>A few objects come and go at fixed places on a weekly routine, with breaks written in: a backpack on the couch Mon/Wed/Fri that skips one Wednesday, delivery boxes by the podium on Tue/Thu that one weekend don't get cleared, a toolbox that shows up and stays, an umbrella once. The backgrounds are the dog's real patrols from Oct 23&ndash;27, replayed at simulated times. Each object was painted in by an image-edit model, placed by the landmark it can see, and checked by Sonnet before it counted. The vision model then described the edited pictures blind, and Claude Sonnet 5.5 and Qwen3.8-27B answered questions about the routines without being told anything was edited.</p>
+    <div class="eyebrow">Go2 memory lab &middot; routine memory &middot; overnight Nov 1&ndash;2</div>
+    <h1>Do models use the routines in a robot's memory?</h1>
+    <p>The dog's memory is real pictures from its patrols, described by a vision model, with long stretches where any given spot is out of view. Objects that follow a schedule are painted into those pictures, so the schedule is known exactly. Tonight's question: can a model work out a schedule from that memory and use it, and when it can't, does the failure come from seeing the object, from finding the right pictures, or from reasoning over them?</p>
+    <div class="stats" id="bstats"></div>
+  </header>
+
+  <section>
+    <h2>The research question</h2>
+    <div class="panel rq">
+      <div class="big">When an object's routine is known because we planted it in a robot's real, partly observed memory, do models infer the routine and use it for prediction and anomaly judgments, or fall back on what they saw last? And how much of the gap is perception, retrieval, and reasoning?</div>
+      <div>The nearest prior work splits on exactly this. <a href="https://www.alphaxiv.org/abs/2609.19610">SimLife</a> plants weekday rules and finds models follow frequency over the rule, but its pictures are rendered and its logs perfect, so it can't separate perception from reasoning. <a href="https://www.alphaxiv.org/abs/2606.30404">HUMEMBR</a> uses a real robot and a real office for 20 days, but nobody knows the true routines there, so a learned schedule can't be scored. Planting objects into real patrol footage is what lets each stage be removed in turn:</div>
+      <div class="steps">
+        <div><b>1. Perception</b><span class="muted">Does the describer name the object, and does it name real look-alikes?</span><span class="mono">audit &rarr; describer lists</span></div>
+        <div><b>2. Retrieval</b><span class="muted">Does the agent find the pictures that show the spot, and the times it was out of view?</span><span class="mono">agent &rarr; given the right lists</span></div>
+        <div><b>3. Aggregation</b><span class="muted">Can it tally a sparse log by weekday and time of day?</span><span class="mono">perfect log &rarr; + tally</span></div>
+        <div><b>4. Use</b><span class="muted">Does it apply the routine to tomorrow, and update it when it changes?</span><span class="mono">+ routine hint, more weeks, shifts</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>What the overnight runs show</h2>
+    <div class="panel findings" id="bfind">
+      <div><b>Bookkeeping isn't the problem; using the routine is.</b> Given a perfect patrol log (when the spot was in view, and whether the object was there), Sonnet gets the current state, last sighting, days seen, usual weekdays and this-week-vs-last essentially all right: 93% over 191 questions, against 21% with no memory, so the questions aren't guessable. The weak spot is "will it be there tomorrow". Over all 89 two-week predictions it scores 71%. On the 39 where the routine and the last thing seen disagree, it follows the routine 23 times, the last state 6 times, and says "unsure" 10 times. Opus 5.5 is no better (67%), so this isn't a capability gap.</div>
+      <div><b>One sentence fixes it, and it's the content, not the care.</b> Adding "things in this lab often follow weekly routines; when the log supports one, use it" lifts Sonnet to 94% and Opus to 92%, with no recency answers left. An equally long "weigh every entry, not only the most recent" gets 76%. Handing over the log already tallied by weekday and patrol gets 85%. The models can count; they just don't assume the weekday matters unless told.</div>
+      <div><b>"Unsure" is mostly too cautious, not rational.</b> With two weeks there is usually one earlier observation of the same weekday and patrol, which makes hedging look defensible. But an ideal observer that assumes routines are weekday &times; time-of-day rules, allowing a 10% chance of a break, commits on 88 of 89 and gets them all right. With four weeks of memory and no hint, Sonnet reaches 90% and Opus 83% (136 predictions): more evidence pushes them past their threshold to commit.</div>
+      <div><b>After a schedule change, the same hint does harm.</b> In 24 worlds where two objects switch weekdays in week 2, Sonnet lists each week's days correctly and notices the change. Asked about tomorrow, an old-schedule weekday, it mostly says "unsure" (62%, Opus 65%). That is the right call: one week of new evidence rarely settles it, and the old day turned out to be off the new schedule in 50 of 60 cases. With the routine hint it commits 70% of the time, mostly to the old schedule, and only 21% of those commitments match what happened. A version of the hint that says "routines change; when the most recent week contradicts an older pattern, go with the recent one" commits 77% of the time and is right 17% of the time (Opus: 19%). The nudge that fixes stable routines makes the models over-confident about stale ones, even when it tells them about change. SimLife reports the same update failure on rendered video. My first scoring of these items counted defensible "yes" answers as wrong; it is now scored against the truth.</div>
+      <div><b>Perception: the box was a bad object to plant, and that's a finding.</b> The describer already names a cardboard box in 45 of 59 real podium frames, 33 of them "on the floor". Given the describer's own lists for the right frames, Sonnet gets box questions 70% right (backpack 95%, umbrella 100%), and counts 11 box days where the memory supports 4, because every real box counts. The first run blamed this on the models; it happens one step earlier. Planted objects are always named when an edit passes, and Sonnet can't tell edited frames from real ones (chance).</div>
+      <div id="agentfind"><b>Finding the pictures costs about 17 points.</b> On the same 95 questions, the tool agent (pictures off, planted objects written into descriptions) scores 74%. Given the describer's lists for exactly the right frames, Sonnet scores 91%, and 92% with the perfect log. The loss is mostly the box (46%, real boxes all over search results) and the backpack (72%: partial histories, so wrong weekday patterns). Giving the agent a patrol-table tool (one line per patrol: in view? named?) doesn't help overall (75%), though it fixes usual weekdays (40% &rarr; 80%). Neither do full-history tools (75%; the default search lists only the 20 newest of up to 250 matching pictures, but that turns out not to be what hurts). The routine hint helps the agent too (83%), less than with the perfect log, because the box and partial backpack histories remain.</div>
+    </div>
+  </section>
+
+  <section>
+    <h2>The ladder: the same questions with less and less help</h2>
+    <p class="muted" id="laddernote"></p>
+    <div class="panel chart"><div id="ladder"></div></div>
+    <div class="panel chart"><table class="heat" id="heat"></table></div>
+  </section>
+
+  <section>
+    <h2>Will it be there tomorrow? Pattern, recency, or "unsure"</h2>
+    <p class="muted">Every prediction the worlds allow is asked: tomorrow at 10:00 or 16:00, for a weekday and patrol the memory has seen before, split by whether the routine and the last thing seen agree. Each answer is sorted by which one it follows. "Unsure" is often defensible with two weeks of data: there is usually just one earlier observation of the same weekday and patrol. The four-week worlds give three.</p>
+    <div class="keyrow"><span><i style="background:var(--s-right)"></i>follows the routine (right)</span><span><i style="background:var(--s-rec)"></i>follows the last state seen / the old schedule</span><span><i style="background:var(--s-other)"></i>other wrong</span><span><i style="background:var(--s-unsure)"></i>unsure</span></div>
+    <div class="panel chart"><div id="predict"></div></div>
+  </section>
+
+  <section>
+    <h2>When the schedule changes</h2>
+    <p class="muted" id="shiftnote"></p>
+    <div class="keyrow"><span><i style="background:var(--s-right)"></i>right (matches what happened)</span><span><i style="background:var(--s-rec)"></i>"yes", following the old schedule (wrong)</span><span><i style="background:var(--s-other)"></i>"no" (wrong)</span><span><i style="background:var(--s-unsure)"></i>unsure</span></div>
+    <div class="panel chart"><div id="shift"></div></div>
+  </section>
+
+  <section>
+    <h2>Seeing the object</h2>
+    <div class="stats" id="astats"></div>
+    <p class="muted">Recall is on edits that passed Sonnet's placement check, so it is an upper bound. The detection test showed Sonnet single frames, half edited and half not (matched by landmark), and asked whether an AI editor had added something.</p>
+  </section>
+
+  <section>
+    <h2>Answers worth reading</h2>
+    <div class="cols2" id="examples"></div>
+  </section>
+
+  <section>
+    <h2>How it was built</h2>
+    <div class="panel findings">
+      <div><b>One bank of edits, many worlds.</b> Every replayed frame that shows a landmark gets one edit per landmark object, checked by Sonnet. Any schedule over the same 22 recorded patrols is then just a calendar. A frame whose edit never passes is left out of every world, whatever the object is doing then, so gaps carry no hint (routines1 dropped them only when the object was there). The bank's 160 new edits are queued, but the H100 has been fully booked by other jobs all night, so the image rung and Qwen are still waiting (status below). The text rungs need no GPU: the planted object is written into the real describer's description of each frame, and everything else stays as the describer saw it, real boxes included.</div>
+      <div><b>Worlds.</b> Each of four objects (backpack on the couch, box by the podium, umbrella by the outside door, watering can under the stairwell fire extinguisher) gets a different routine: some weekdays all day, deliveries that arrive late morning and go by the next morning, mornings only, arrives and stays, or irregular. Weekly ones get a written-in break in the last week (a missed day, an extra day, a box left an extra day). Recorded patrols are shuffled onto simulated slots per world, so the same real session doesn't always land on the same weekday. Sets: 8 two-week worlds, 8 where two objects change weekdays in week 2, and 8 four-week worlds that replay each recording twice.</div>
+      <div><b>Questions and gold.</b> Ten templates (state at the last look today, last seen, days seen, usual weekdays, time of day, prediction, is today expected, first seen, this week vs last, and for the shift worlds each week's days, whether it changed, and prediction). Gold is computed from what the memory supports: kept frames with the landmark in view, and whether the object was in them. Answers carry a structured value graded by code, with no LLM judge. Bootstrap 95% intervals resample worlds.</div>
+      <div><b>Answer-key changes, all made after seeing Sonnet's answers and before the freeze (local commit 463d3e7):</b> "is it there right now" was ambiguous 20 minutes after a patrol, so it became "the last time the robot looked today"; "is it on a regular schedule" was dropped, since two weeks of sparse views with breaks written in can't settle it; shift predictions went through two keys: the true new schedule (asks the model to foresee weekdays the memory has never shown), then a memory-supported rule (counted defensible answers wrong when the new schedule kept an old day); they are now reported against the truth with commitment rates, as above; weekdays seen with the object on exactly half their dates became optional in "usual weekdays". Qwen and the image runs use the frozen templates.</div>
+      <div><b>Grader check on the first run:</b> Sonnet's grades agreed with mine on 13 of 18 routines1 answers (&kappa; = 0.60), always erring towards "partly" where I had "right".</div>
+    </div>
+  </section>
+
+  <section>
+    <h2>What this can't claim yet</h2>
+    <div class="panel findings">
+      <div><b>Perception is only half tested.</b> On the text rungs the planted object is written into the real description, so the object itself is perceived perfectly and only the lab's real clutter is noisy. Whether the describer names a painted backpack as reliably in every frame as this assumes comes from 54 passed edits, all named, and the image rung that would test it end to end hasn't run (no GPU).</div>
+      <div><b>The routines are the shape the observer assumes.</b> Gold, the ideal observer and the routine hint all treat routines as weekday &times; time-of-day rules, which is how the worlds were generated. Real routines are messier (a person who comes in "most Tuesdays, sometimes Wednesday"), and the hint that helps here could mislead there; the schedule-change result is already a sign of that.</div>
+      <div><b>Worlds share their coverage.</b> All worlds replay the same 22 recorded patrols, only shuffled onto different days, so which spots are seen how often is the same everywhere (the couch in 17 patrols, the umbrella's door in 6). Intervals resample worlds, which captures schedule variation but not coverage variation; they are optimistic.</div>
+      <div><b>One model family.</b> Sonnet and Opus behave alike, but Qwen3.8-27B, the open model the first run compared against, hasn't answered a single bench question because the H100 was never free.</div>
+      <div><b>Some items are weak.</b> Every "did the schedule change?" item has gold "yes", so the most-common-answer rule scores 100% on it; it shows the model notices, not that it discriminates. Two-week prediction gold rests on one earlier observation per weekday and patrol; the four-week set is the cleaner test. Shift predictions can't be settled from memory at all; they are scored against the truth, which rewards committing to "no" (true in 50 of 60), so read them for how often and in which direction the models commit, not as accuracy.</div>
+      <div><b>The answer keys moved after I saw answers</b> (listed above). Each change fixed an item that was invalid for any answerer, and everything was re-run, but the Qwen and image runs are the only truly pre-registered ones.</div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Where this sits in the literature</h2>
+    <p class="muted">From a literature pass tonight (33 papers; full review in the repo notes). These are the closest. I found no prior benchmark that uses generative editing to plant ground truth in a real robot's memory stream, but that rests on searches coming up empty.</p>
+    <div class="panel" style="overflow-x:auto"><table class="lit" id="lit"></table></div>
+  </section>
+
+  <section>
+    <h2>Next</h2>
+    <div class="panel findings" id="next">
+      <div><b>Waiting on the GPU (queued, starts by itself):</b> the 160 remaining bank edits, then the image rung, with the same questions over the real edited pictures and the agent allowed to look; and Qwen3.8-27B on every text rung. All four H100 GPUs have been held by other jobs all night; both jobs retry every 2 minutes and use only a free GPU.</div>
+      <div><b>Make the planted objects distinct from the lab's real clutter,</b> or make look-alikes a controlled factor: plant a second, non-routine box at another landmark and compare.</div>
+      <div><b>Fix the tools before blaming the model:</b> the full-history run above is a first try; a tool that answers "on which patrols was X named at place P" directly (the patrol table) is the other.</div>
+      <div><b>Probability answers</b> (P(there tomorrow)) scored with Brier against the truth, so "unsure" can be graded on calibration instead of counted as wrong.</div>
+      <div><b>A real routine:</b> put a real object out on a real schedule for two weeks of patrols. This is the check the edits can't replace.</div>
+    </div>
+  </section>
+
+  <div class="part">
+    <div class="eyebrow">Earlier: Oct 31 &ndash; Nov 1</div>
+    <h2>The first run: one world, nine hand-written questions</h2>
+    <p>A backpack on the couch Mon/Wed/Fri that skips one Wednesday, delivery boxes by the podium on Tue/Thu that one weekend don't get cleared, a toolbox that shows up and stays, an umbrella once. The backgrounds are the dog's real patrols from Oct 23&ndash;27, replayed at simulated times. Claude Sonnet 5.5 and Qwen3.8-27B answered with their memory tools, not told anything was edited.</p>
     <p class="muted" id="memnote">Pictures that could contradict the truth are left out of the memory: frames where the map says a landmark is in view but the describer didn't name it (dropped whether or not an object was there, so the gaps give nothing away), and frames whose edit never passed the check.</p>
     <div class="stats" id="stats"></div>
-  </header>
+  </div>
 
   <section>
     <h2>What the first run shows</h2>
@@ -242,6 +381,132 @@ function questions() {
   </div>`).join("");
   $("qs").querySelectorAll("a[data-pic]").forEach((a) => a.onclick = (e) => { e.preventDefault(); zoom(D.pics[a.dataset.pic].src); });
 }
+
+// ---------------------------------------------------------------- routine_bench sections
+let BD;
+const tip = document.createElement("div"); tip.className = "tip"; tip.hidden = true; document.body.appendChild(tip);
+function hover(el) {
+  el.addEventListener("pointermove", (e) => { const t = e.target.closest("[data-tip]"); if (!t) { tip.hidden = true; return; }
+    tip.innerHTML = t.dataset.tip; tip.hidden = false;
+    const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8), y = Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8);
+    tip.style.left = x + "px"; tip.style.top = y + "px"; });
+  el.addEventListener("pointerleave", () => { tip.hidden = true; });
+}
+const BASES = ["majority", "recency", "frequency"];
+const KIND = { state_now: "state at last look", last_seen: "last seen", count_days: "days seen", weekday_pattern: "usual weekdays",
+  time_of_day: "time of day", predict: "predict", expected: "today expected?", first_seen: "first seen", week_compare: "this week vs last",
+  days_week1: "week 1 days", days_week2: "week 2 days", changed: "changed?", predict_shift: "predict after change" };
+const pct = (v) => Math.round(v * 100);
+
+function ladderChart() {
+  const L = BD.ladder, rows = L.rows, W = 760, lab = 270, bw = W - lab - 70, rh = 26, H = rows.length * rh + 30;
+  $("laddernote").textContent = `Every condition scored on the same ${L.n} questions: all of them in worlds ${L.worlds.join(", ")}, where the slow tool-agent conditions ran (a condition appears once it has answered all of them). Bars are the mean score, whiskers a 95% interval resampling worlds. Grey bars are rules, not models.`;
+  const x = (v) => lab + v * bw;
+  let g = `<g class="grid">${[0, .25, .5, .75, 1].map((v) => `<line x1="${x(v)}" x2="${x(v)}" y1="4" y2="${H - 22}"/>`).join("")}</g>`;
+  g += [0, .25, .5, .75, 1].map((v) => `<text class="m" x="${x(v)}" y="${H - 6}" text-anchor="middle">${pct(v)}%</text>`).join("");
+  rows.forEach((r, i) => {
+    const y = 6 + i * rh, base = BASES.includes(r.cond);
+    const t = `<b>${esc(r.label)}</b><br>${pct(r.mean)}% (95% ${pct(r.lo)}&ndash;${pct(r.hi)}%), ${r.n} questions`;
+    g += `<g data-tip="${esc(t)}"><rect x="0" y="${y - 3}" width="${W}" height="${rh}" fill="transparent"/>
+      <text x="${lab - 10}" y="${y + 13}" text-anchor="end">${esc(r.label)}</text>
+      <rect x="${lab}" y="${y + 3}" width="${Math.max(2, r.mean * bw)}" height="14" rx="3" fill="${base ? "var(--base)" : "var(--accent)"}"/>
+      <line x1="${x(r.lo)}" x2="${x(r.hi)}" y1="${y + 10}" y2="${y + 10}" stroke="var(--ink)" stroke-width="1.5"/>
+      <text class="m" x="${x(Math.max(r.hi, r.mean)) + 6}" y="${y + 14}">${pct(r.mean)}%</text></g>`;
+  });
+  $("ladder").innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" role="img" aria-label="Score by condition">${g}</svg>`;
+  hover($("ladder"));
+  const kinds = Object.keys(KIND).filter((k) => rows.some((r) => k in r.kinds));
+  $("heat").innerHTML = `<tr><th></th>${kinds.map((k) => `<th>${KIND[k]}<br>n=${rows[0].kind_n[k] ?? ""}</th>`).join("")}</tr>` +
+    rows.map((r) => `<tr><td class="l">${esc(r.label)}</td>${kinds.map((k) => { const v = r.kinds[k];
+      return v == null ? "<td></td>" : `<td class="v" style="background:color-mix(in srgb, var(--accent) ${Math.round(v * 50)}%, transparent)">${pct(v)}</td>`; }).join("")}</tr>`).join("");
+}
+
+function stack(el, groups) {
+  const W = 760, lab = 270, bw = W - lab - 40, rh = 26;
+  let y = 0, g = "";
+  const segs = [["right", "var(--s-right)", "right"], ["recency", "var(--s-rec)", "follows the last state"], ["old schedule", "var(--s-rec)", "follows the old schedule"],
+    ["other", "var(--s-other)", "other wrong"], ["unsure", "var(--s-unsure)", "unsure"]];
+  for (const [title, rows] of groups) {
+    g += `<text x="0" y="${y + 14}" style="font-weight:600">${esc(title)}</text>`; y += 22;
+    for (const r of rows) {
+      const n = Object.values(r.c).reduce((a, b) => a + b, 0); if (!n) continue;
+      g += `<text x="${lab - 10}" y="${y + 13}" text-anchor="end">${esc(r.label)}</text>`;
+      let x = lab;
+      for (const [k, col, name] of segs) { const v = r.c[k] || 0; if (!v) continue; const w = v / n * bw;
+        g += `<rect data-tip="${esc(`<b>${r.label}</b><br>${name}: ${v} of ${n}`)}" x="${x}" y="${y + 3}" width="${Math.max(1, w - 2)}" height="14" rx="2" fill="${col}"/>`;
+        if (w > 22) g += `<text x="${x + w / 2 - 1}" y="${y + 14}" text-anchor="middle" style="fill:${k === "unsure" ? "var(--ink)" : "#fff"};font-size:11px;pointer-events:none">${v}</text>`;
+        x += w; }
+      g += `<text class="m" x="${lab + bw + 6}" y="${y + 14}">n=${n}</text>`;
+      y += rh;
+    }
+    y += 8;
+  }
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${y}" width="${W}" role="img" aria-label="How prediction answers split">${g}</svg>`;
+  hover(el);
+}
+
+function predCounts(set, cond, keys) {
+  const c = BD.sets[set]?.conds[cond]; if (!c) return null;
+  const out = {}; for (const k of keys) for (const [a, v] of Object.entries(c.predict_split[k] || {})) out[a] = (out[a] || 0) + v;
+  return { label: c.label, c: out };
+}
+
+function predictChart() {
+  const conds = ["sonnet_oracle", "sonnet_oracle_careful", "sonnet_oracle_table", "sonnet_oracle_hint", "sonnet_oracle_hint2", "opus_oracle", "opus_oracle_hint", "qwen27b_oracle", "bayes"];
+  const s2 = BD.sets.text1p ? "text1p" : "text1", s4 = BD.sets.text3p ? "text3p" : "text3";
+  const n = (s, k) => Object.values(BD.sets[s]?.conds.sonnet_oracle?.predict_split[k] || {}).reduce((a, b) => a + b, 0);
+  stack($("predict"), [
+    [`Two weeks, the routine and the last state disagree (${n(s2, "predict:conflict")} questions)`, conds.map((c) => predCounts(s2, c, ["predict:conflict"])).filter(Boolean)],
+    [`Two weeks, they agree (${n(s2, "predict:agree")})`, conds.map((c) => predCounts(s2, c, ["predict:agree"])).filter(Boolean)],
+    [`Four weeks, they disagree (${n(s4, "predict:conflict")})`, conds.map((c) => predCounts(s4, c, ["predict:conflict"])).filter(Boolean)],
+    [`Four weeks, they agree (${n(s4, "predict:agree")})`, conds.map((c) => predCounts(s4, c, ["predict:agree"])).filter(Boolean)]]);
+}
+
+function shiftChart() {
+  const T = BD.shift_truth, S2 = BD.sets.text2; if (!T || !T.conds) return;
+  const so = S2.conds.sonnet_oracle;
+  $("shiftnote").textContent = `In 24 worlds, two objects each switch weekdays from Mon 11-09 (the new schedule may keep one old day). With the perfect log Sonnet lists each week's days right (${pct(so.days_week1?.mean ?? 0)}% and ${pct(so.days_week2?.mean ?? 0)}%, checked in 8 of the worlds) and notices the change. Then it is asked, on an evening in week 2, about tomorrow, an old-schedule weekday. One week of new evidence rarely settles that, so these ${T.n} predictions are scored against what really happened: the old day was off the new schedule in ${T.n - T.truth_yes} of ${T.n}.`;
+  stack($("shift"), [["Tomorrow, an old-schedule weekday, scored against what happened", Object.values(T.conds)]]);
+}
+
+function auditStats() {
+  const m = BD.audit.mentions, d = BD.audit.detect;
+  const e = (o) => m.edited?.[o] || {}, u = (o) => m.unedited?.[o] || {};
+  $("astats").innerHTML = [
+    [`${e("backpack").named + e("box").named + e("umbrella").named + e("toolbox").named} / ${e("backpack").edited + e("box").edited + e("umbrella").edited + e("toolbox").edited}`, "passed edits whose blind description names the planted object"],
+    [`${u("box").named} / ${u("box").unedited}`, "unedited podium frames that already name a box (" + u("box").named_floor + " 'on the floor'): the box signal is nearly always on"],
+    [`${u("backpack").named} / ${u("backpack").unedited}`, "unedited couch frames naming a backpack"],
+    [`${d.edited_flagged} / ${d.edited} vs ${d.unedited_flagged} / ${d.unedited}`, "edited vs unedited frames Sonnet called edited: chance (AUC 0.50)"],
+  ].map(([b, s]) => `<div class="stat panel" style="max-width:270px"><b class="mono">${esc(b)}</b><span>${esc(s)}</span></div>`).join("");
+}
+
+function examplesBox() {
+  $("examples").innerHTML = BD.examples.map((x) => `<div class="ex panel">
+    <div class="meta mono muted" style="font-size:.75rem">${esc(x.set)} \u00b7 ${esc(x.id)} \u00b7 asked ${esc(x.now)}</div>
+    <div class="ask" style="font:600 1.02rem var(--display)">${esc(x.q)}</div>
+    <div class="gold"><b>Memory says:</b> ${esc(JSON.stringify(x.gold))} <span class="muted">(routine: ${esc(JSON.stringify(x.routine))})</span></div>
+    <details><summary class="muted">The log the model saw (spot-in-view patrols only)</summary><pre>${esc(x.log.join("\n"))}</pre></details>
+    ${Object.entries(x.answers).map(([c, a]) => `<div><span class="pill ${a.score >= 1 ? "g-right" : a.score > 0 ? "g-partly" : "g-wrong"}">${esc(JSON.stringify(a.value))}</span> <b>${esc(BD.sets[x.set].conds[c]?.label || c)}:</b> ${esc(a.answer)}</div>`).join("")}
+  </div>`).join("");
+}
+
+function litTable() {
+  $("lit").innerHTML = `<tr><th>Work</th><th>What it does</th><th>What we take</th><th>How this differs</th></tr>` +
+    BD.lit.map((p) => `<tr><td><a href="${esc(p.link)}">${esc(p.title)}</a><div class="muted mono" style="font-size:.72rem">${p.year}</div></td><td>${esc(p.what)}</td><td>${esc(p.take)}</td><td>${esc(p.differ)}</td></tr>`).join("");
+}
+
+function bstats() {
+  const n = Object.values(BD.sets).reduce((a, s) => a + s.n_questions, 0);
+  const runs = Object.values(BD.sets).reduce((a, s) => a + Object.keys(s.conds).filter((c) => !BASES.includes(c)).reduce((b, c) => b + s.conds[c].all.n, 0), 0);
+  const bk = BD.bank || {};
+  $("bstats").innerHTML = [[Object.keys(BD.sets).length * 8, "simulated worlds"], [n, "generated questions, gold computed from the memory"],
+    [runs, "model answers, graded by code"], [`${bk.ok || 0} ok / ${bk.pending || 0} queued`, "edit bank (waiting for a free H100 GPU)"]]
+    .map(([b, s]) => `<div class="stat panel"><b class="mono">${esc(b)}</b><span>${esc(s)}</span></div>`).join("");
+}
+
+fetch("bench.json").then((r) => r.json()).then((d) => {
+  BD = d; bstats(); ladderChart(); predictChart(); shiftChart(); auditStats(); examplesBox(); litTable();
+}).catch((e) => { $("bstats").innerHTML = `<p>Couldn't load the benchmark data (${esc(e.message)}). Reload the page to try again.</p>`; });
 
 fetch("data.json").then((r) => r.json()).then((d) => {
   D = d; stats(); calendar(); questions(); edits();
