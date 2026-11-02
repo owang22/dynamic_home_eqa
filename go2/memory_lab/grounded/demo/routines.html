@@ -154,10 +154,11 @@ ul.tight { margin: 0; padding-left: 18px; display: grid; gap: 6px; max-width: 80
   <section>
     <h2>What the overnight runs show</h2>
     <div class="panel findings" id="bfind">
-      <div><b>Bookkeeping isn't the problem; using the routine is.</b> Given a perfect patrol log (when the spot was in view, and whether the object was there), Sonnet gets the current state, last sighting, days seen, usual weekdays and this-week-vs-last essentially all right: 93% over 191 questions, against 21% with no memory, so the questions aren't guessable. The weak spot is "will it be there tomorrow". Over all 89 two-week predictions it scores 71%. On the 39 where the routine and the last thing seen disagree, it follows the routine 23 times, the last state 6 times, and says "unsure" 10 times. Opus 5.5 is no better (67%), so this isn't a capability gap.</div>
-      <div><b>One sentence fixes it, and it's the content, not the care.</b> Adding "things in this lab often follow weekly routines; when the log supports one, use it" lifts Sonnet to 94% and Opus to 92%, with no recency answers left. An equally long "weigh every entry, not only the most recent" gets 76%. Handing over the log already tallied by weekday and patrol gets 85%. The models can count; they just don't assume the weekday matters unless told.</div>
+      <div><b>Bookkeeping isn't the problem; using the routine is.</b> Given a perfect patrol log (when the spot was in view, and whether the object was there), Sonnet gets the current state, last sighting, days seen, usual weekdays and this-week-vs-last essentially all right: 93% over 191 questions, against 21% with no memory, so the questions aren't guessable. The weak spot is "will it be there tomorrow". Over all 89 two-week predictions it scores 71%. On the 39 where the routine and the last thing seen disagree, it follows the routine 23 times, the last state 6 times, and says "unsure" 10 times. Opus 5.5 is no better (67%) and Haiku 5.5 is worse (57%), mostly through more "unsure", so model size doesn't fix it.</div>
+      <div><b>One sentence fixes it, and it's the content, not the care.</b> Adding "things in this lab often follow weekly routines; when the log supports one, use it" lifts Sonnet to 94%, Opus to 92% and Haiku to 87%, with almost no recency answers left. An equally long "weigh every entry, not only the most recent" gets 76%. Handing over the log already tallied by weekday and patrol gets 85%. The models can count; they just don't assume the weekday matters unless told.</div>
       <div><b>"Unsure" is mostly too cautious, not rational.</b> With two weeks there is usually one earlier observation of the same weekday and patrol, which makes hedging look defensible. But an ideal observer that assumes routines are weekday &times; time-of-day rules, allowing a 10% chance of a break, commits on 88 of 89 and gets them all right. With four weeks of memory and no hint, Sonnet reaches 90% and Opus 83% (136 predictions): more evidence pushes them past their threshold to commit.</div>
       <div><b>After a schedule change, the same hint does harm.</b> In 24 worlds where two objects switch weekdays in week 2, Sonnet lists each week's days correctly and notices the change. Asked about tomorrow, an old-schedule weekday, it mostly says "unsure" (62%, Opus 65%). That is the right call: one week of new evidence rarely settles it, and the old day turned out to be off the new schedule in 50 of 60 cases. With the routine hint it commits 70% of the time, mostly to the old schedule, and only 21% of those commitments match what happened. A version of the hint that says "routines change; when the most recent week contradicts an older pattern, go with the recent one" commits 77% of the time and is right 17% of the time (Opus: 19%). The nudge that fixes stable routines makes the models over-confident about stale ones, even when it tells them about change. SimLife reports the same update failure on rendered video. My first scoring of these items counted defensible "yes" answers as wrong; it is now scored against the truth.</div>
+      <div><b>Probabilities tell the same story.</b> Asked for P(there tomorrow) instead of yes/no/unsure, Sonnet scores a Brier of 0.20 on stable two-week routines (the ideal observer 0.12; always saying 0.5 gives 0.25). Its errors are on the low side: of the predictions it gave under 1/3, 27% came true (it said 12% on average), which are mostly routine days it discounted because of recent absences. The routine hint brings it to 0.15. After a schedule change it scores 0.33, worse than a coin, and 0.37 with the hint. With the hint, of its 27 predictions above 2/3, the object was there for 2 (7%).</div>
       <div><b>Perception: the box was a bad object to plant, and that's a finding.</b> The describer already names a cardboard box in 45 of 59 real podium frames, 33 of them "on the floor". Given the describer's own lists for the right frames, Sonnet gets box questions 70% right (backpack 95%, umbrella 100%), and counts 11 box days where the memory supports 4, because every real box counts. The first run blamed this on the models; it happens one step earlier. Planted objects are always named when an edit passes, and Sonnet can't tell edited frames from real ones (chance).</div>
       <div id="agentfind"><b>Finding the pictures costs about 17 points.</b> On the same 95 questions, the tool agent (pictures off, planted objects written into descriptions) scores 74%. Given the describer's lists for exactly the right frames, Sonnet scores 91%, and 92% with the perfect log. The loss is mostly the box (46%, real boxes all over search results) and the backpack (72%: partial histories, so wrong weekday patterns). Giving the agent a patrol-table tool (one line per patrol: in view? named?) doesn't help overall (75%), though it fixes usual weekdays (40% &rarr; 80%). Neither do full-history tools (75%; the default search lists only the 20 newest of up to 250 matching pictures, but that turns out not to be what hurts). The routine hint helps the agent too (83%), less than with the perfect log, because the box and partial backpack histories remain.</div>
     </div>
@@ -182,6 +183,12 @@ ul.tight { margin: 0; padding-left: 18px; display: grid; gap: 6px; max-width: 80
     <p class="muted" id="shiftnote"></p>
     <div class="keyrow"><span><i style="background:var(--s-right)"></i>right (matches what happened)</span><span><i style="background:var(--s-rec)"></i>"yes", following the old schedule (wrong)</span><span><i style="background:var(--s-other)"></i>"no" (wrong)</span><span><i style="background:var(--s-unsure)"></i>unsure</span></div>
     <div class="panel chart"><div id="shift"></div></div>
+  </section>
+
+  <section>
+    <h2>Asked for a probability instead</h2>
+    <p class="muted">The same predictions, but the model gives P(there). Brier score is the mean squared error against what really happened (lower is better; always saying 0.5 scores 0.25). "Middle" is the share of answers between 0.35 and 0.65, the probability version of "unsure". The ideal observer is shown only for stable routines; it doesn't model schedule changes.</p>
+    <div class="panel" style="overflow-x:auto"><table class="lit" id="cal"></table></div>
   </section>
 
   <section>
@@ -452,7 +459,7 @@ function predCounts(set, cond, keys) {
 }
 
 function predictChart() {
-  const conds = ["sonnet_oracle", "sonnet_oracle_careful", "sonnet_oracle_table", "sonnet_oracle_hint", "sonnet_oracle_hint2", "opus_oracle", "opus_oracle_hint", "qwen27b_oracle", "bayes"];
+  const conds = ["sonnet_oracle", "sonnet_oracle_careful", "sonnet_oracle_table", "sonnet_oracle_hint", "sonnet_oracle_hint2", "opus_oracle", "opus_oracle_hint", "haiku_oracle", "haiku_oracle_hint", "qwen27b_oracle", "qwen27b_oracle_hint", "bayes"];
   const s2 = BD.sets.text1p ? "text1p" : "text1", s4 = BD.sets.text3p ? "text3p" : "text3";
   const n = (s, k) => Object.values(BD.sets[s]?.conds.sonnet_oracle?.predict_split[k] || {}).reduce((a, b) => a + b, 0);
   stack($("predict"), [
@@ -467,6 +474,14 @@ function shiftChart() {
   const so = S2.conds.sonnet_oracle;
   $("shiftnote").textContent = `In 24 worlds, two objects each switch weekdays from Mon 11-09 (the new schedule may keep one old day). With the perfect log Sonnet lists each week's days right (${pct(so.days_week1?.mean ?? 0)}% and ${pct(so.days_week2?.mean ?? 0)}%, checked in 8 of the worlds) and notices the change. Then it is asked, on an evening in week 2, about tomorrow, an old-schedule weekday. One week of new evidence rarely settles that, so these ${T.n} predictions are scored against what really happened: the old day was off the new schedule in ${T.n - T.truth_yes} of ${T.n}.`;
   stack($("shift"), [["Tomorrow, an old-schedule weekday, scored against what happened", Object.values(T.conds)]]);
+}
+
+function calTable() {
+  const C = BD.calibration || []; if (!C.length) return;
+  $("cal").innerHTML = `<tr><th>Predictions</th><th>Who</th><th>n</th><th>Brier vs what happened</th><th>Middle</th><th>When it says &lt;1/3: how often it was there</th><th>When it says &gt;2/3</th></tr>` +
+    C.map((r) => `<tr><td>${esc(r.set)}</td><td>${esc(r.cond)}</td><td class="mono">${r.n}</td><td class="mono">${r.brier_truth.toFixed(3)}</td><td class="mono">${pct(r.middle_share)}%</td>
+      <td class="mono">${r.bins[0].n ? `${pct(r.bins[0].truth_rate)}% (said ${pct(r.bins[0].mean_p)}%, n=${r.bins[0].n})` : ""}</td>
+      <td class="mono">${r.bins[2].n ? `${pct(r.bins[2].truth_rate)}% (said ${pct(r.bins[2].mean_p)}%, n=${r.bins[2].n})` : ""}</td></tr>`).join("");
 }
 
 function auditStats() {
@@ -505,7 +520,7 @@ function bstats() {
 }
 
 fetch("bench.json").then((r) => r.json()).then((d) => {
-  BD = d; bstats(); ladderChart(); predictChart(); shiftChart(); auditStats(); examplesBox(); litTable();
+  BD = d; bstats(); ladderChart(); predictChart(); shiftChart(); calTable(); auditStats(); examplesBox(); litTable();
 }).catch((e) => { $("bstats").innerHTML = `<p>Couldn't load the benchmark data (${esc(e.message)}). Reload the page to try again.</p>`; });
 
 fetch("data.json").then((r) => r.json()).then((d) => {

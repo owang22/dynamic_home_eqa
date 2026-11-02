@@ -27,7 +27,8 @@ COND = {"majority": "Most common answer", "recency": "Last state seen", "frequen
         "sonnet_oracle_careful": "Sonnet, log + 'weigh every entry'",
         "sonnet_oracle_hint2": "Sonnet, log + 'routines change' hint", "opus_oracle_hint2": "Opus, log + 'routines change' hint",
         "opus_oracle": "Opus, perfect patrol log", "opus_oracle_hint": "Opus, log + routine hint",
-        "bayes": "Ideal observer (weekday x time rules)", "qwen27b_oracle": "Qwen3.8-27B, perfect patrol log",
+        "bayes": "Ideal observer (weekday x time rules)",
+        "haiku_oracle": "Haiku, perfect patrol log", "haiku_oracle_hint": "Haiku, log + routine hint", "qwen27b_oracle": "Qwen3.8-27B, perfect patrol log",
         "qwen27b_oracle_table": "Qwen3.8-27B, log + tally", "qwen27b_oracle_hint": "Qwen3.8-27B, log + hint"}
 
 
@@ -92,7 +93,7 @@ def shift_truth(qset="text2b"):
         return {}
     qs = {q["id"]: q for q in json.loads(f.read_text())["questions"] if q["kind"] == "predict_shift"}
     out = {"n": len(qs), "truth_yes": sum(q["truth"] == "yes" for q in qs.values()), "conds": {}}
-    for c in ("sonnet_oracle", "sonnet_oracle_hint", "sonnet_oracle_hint2", "opus_oracle", "opus_oracle_hint2", "qwen27b_oracle"):
+    for c in ("sonnet_oracle", "sonnet_oracle_hint", "sonnet_oracle_hint2", "opus_oracle", "opus_oracle_hint2", "qwen27b_oracle", "qwen27b_oracle_hint"):
         cnt = Counter()
         for i, q in qs.items():
             a = BQ.OUTQ / qset / c / f"{i}.json"
@@ -154,7 +155,14 @@ def build(out):
               "unedited_flagged": sum(r["kind"] == "unedited" and bool(r.get("edited")) for r in det)}
     lit = json.loads((Path(sys.argv[2]) if len(sys.argv) > 2 else HERE / "lit_papers.json").read_text())
     bank = Counter(B.bank_state().values()) if (B.BANK / "jobs.json").exists() else {}
-    data = {"ladder": ladder(), "shift_truth": shift_truth(), "sets": sets, "audit": {"mentions": mentions, "detect": detect}, "lit": lit, "examples": examples(),
+    cal = []
+    for qset, kinds, label in (("text1p", ("predict",), "stable routines, two weeks"), ("text2b", ("predict_shift",), "after a schedule change")):
+        for c, lab in (("bayes", "Ideal observer"), ("sonnet_oracle_prob", "Sonnet, perfect log"), ("sonnet_oracle_hint_prob", "Sonnet, log + routine hint")):
+            if (B.OUT / qset / "questions.json").exists():
+                r = BQ.brier(qset, c, kinds)
+                if r:
+                    cal.append({"set": label, "cond": lab, **r})
+    data = {"ladder": ladder(), "shift_truth": shift_truth(), "calibration": cal, "sets": sets, "audit": {"mentions": mentions, "detect": detect}, "lit": lit, "examples": examples(),
             "bank": dict(bank)}
     Path(out).mkdir(parents=True, exist_ok=True)
     (Path(out) / "bench.json").write_text(json.dumps(data, indent=1))

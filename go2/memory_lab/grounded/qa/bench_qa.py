@@ -94,8 +94,14 @@ def tally(w, o, now):
                      for d in range(6) for s in (("AM", "PM") if d < 5 else ("PM",)))
 
 
+PROB = 'In your answer JSON include "value": your probability, from 0 to 1, that it will be there.'
+
+
 def ask(model, cond, q, w, by):
     now = dt.datetime.strptime(q["now"], "%Y-%m-%d %H:%M").timestamp()
+    if cond.endswith("_prob"):                 # same question, a probability instead of yes / no / unsure
+        q = dict(q, q=q["q"].split(" In your answer JSON")[0] + " " + PROB)
+        cond = cond[:-len("_prob")]
     o = q["obj"]
     name = o.replace("_", " ")
     if cond == "blind":
@@ -246,7 +252,7 @@ def baseline(q, w, kind_major):
     return kind_major[q["kind"]], rec, fr
 
 
-def bayes(q, w, eps=0.1):
+def bayes(q, w, eps=0.1, raw=False):
     """Ideal observer for predict / expected: posterior over routines 'there on weekday set S at times T' (S any subset
     of Mon-Sat, T in AM / PM / both), uniform prior, each observation off the routine with probability eps (breaks).
     -> P(there) at the asked weekday and patrol, from observations before `now` (before today for expected)."""
@@ -274,6 +280,8 @@ def bayes(q, w, eps=0.1):
                 den += like
                 num += like * (target[0] in S and target[1] in T)
     p = num / den if den else 0.5
+    if raw:
+        return p
     if q["kind"] == "expected":
         st = today[-1]["state"]
         pe = p if st else 1 - p                 # probability the routine predicted what was seen
@@ -298,6 +306,8 @@ def grade(qset):
             bv = bayes(q, ws[q["world"]])
             rows.append({"cond": "bayes", "id": q["id"], "kind": q["kind"], "score": score(q, bv), "value": bv})
     for d in sorted((OUTQ / qset).glob("*_*")):
+        if d.name.endswith("_prob"):           # probabilities: scored by brier() instead
+            continue
         for f in sorted(d.glob("*.json")):
             a = json.loads(f.read_text())
             if a["id"] in qs:
@@ -312,6 +322,39 @@ def grade(qset):
         cell = lambda xs: f"{sum(x['score'] for x in xs) / len(xs):5.2f}/{len(xs):<3d}" if xs else " " * 9  # noqa: E731
         print(f"{c:22s} {cell(rs)} " + " ".join(cell([r for r in rs if r["kind"] == k]) for k in kinds))
 
+
+
+def brier(qset, cond, kinds=("predict", "predict_shift")):
+    """Mean squared error of the stated probability against what really happened (truth) and against the memory's
+    gold; plus a reliability table in thirds."""
+    qs = {q["id"]: q for q in json.loads((B.OUT / qset / "questions.json").read_text())["questions"]}
+    rows = []
+    if cond == "bayes":
+        ws = {}
+        for q in qs.values():
+            if q["kind"] == "predict" and q["kind"] in kinds:
+                ws.setdefault(q["world"], world(qset, q["world"]))
+                rows.append((bayes(q, ws[q["world"]], raw=True), q.get("truth") == "yes", q["gold"] == "yes"))
+    for f in sorted((OUTQ / qset / cond).glob("*.json")) if cond != "bayes" else []:
+        a = json.loads(f.read_text())
+        q = qs[a["id"]]
+        if q["kind"] not in kinds:
+            continue
+        try:
+            p = float(a.get("value"))
+        except (TypeError, ValueError):
+            continue
+        rows.append((min(1, max(0, p)), q.get("truth") == "yes", q["gold"] == "yes"))
+    if not rows:
+        return None
+    bins = []
+    for lo, hi in ((0, 1 / 3), (1 / 3, 2 / 3), (2 / 3, 1.01)):
+        b = [r for r in rows if lo <= r[0] < hi]
+        bins.append({"range": f"{lo:.2f}-{min(hi, 1):.2f}", "n": len(b), "mean_p": round(sum(r[0] for r in b) / len(b), 2) if b else None,
+                     "truth_rate": round(sum(r[1] for r in b) / len(b), 2) if b else None})
+    return {"n": len(rows), "brier_truth": round(sum((p - t) ** 2 for p, t, _ in rows) / len(rows), 3),
+            "brier_gold": round(sum((p - g) ** 2 for p, _, g in rows) / len(rows), 3),
+            "middle_share": round(sum(1 for p, *_ in rows if 0.35 <= p <= 0.65) / len(rows), 2), "bins": bins}
 
 
 def summary(sets=("text1", "text2", "text3", "text1p", "text3p", "text2b")):
@@ -373,7 +416,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["run", "grade", "summary"])
     ap.add_argument("model", nargs="?", choices=list(Q.MODELS))
-    ap.add_argument("cond", nargs="?", choices=["blind", "oracle", "oracle_hint", "oracle_hint2", "oracle_careful", "oracle_table", "desc", "agent", "agent_hint", "agent_table", "agent_full"])
+    ap.add_argument("cond", nargs="?", choices=["blind", "oracle", "oracle_hint", "oracle_hint2", "oracle_careful", "oracle_table", "oracle_prob", "oracle_hint_prob", "desc", "agent", "agent_hint", "agent_table", "agent_full"])
     ap.add_argument("--set", default="text1")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--only", default="", help="question kinds")

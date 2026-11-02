@@ -437,7 +437,8 @@ def call_sonnet(prompt, images, log, paths=(), model=SONNET):
 
 
 MODELS = {"sonnet": call_sonnet, "qwen27b": call_qwen,
-          "opus": lambda prompt, images, log: call_sonnet(prompt, images, log, model="claude-opus-5-5")}
+          "opus": lambda prompt, images, log: call_sonnet(prompt, images, log, model="claude-opus-5-5"),
+          "haiku": lambda prompt, images, log: call_sonnet(prompt, images, log, model="claude-haiku-5-5")}
 
 
 # ---------------------------------------------------------------- agent loop
