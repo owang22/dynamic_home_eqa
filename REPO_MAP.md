@@ -80,8 +80,9 @@ There is **no top-level `results/` any more**. It moved to `prior_work/results/`
      `navigation/route_planning/2026-10-25_go_to_failures/results/`: each is that study's own output. Not related.
 3. **`memory_lab`: code vs data.**
    - `go2/memory_lab/`: **canonical code**.
-   - `go2/data/memory_lab/`: its **data** (untracked). Subfolder names differ: code `experiments/` writes data
-     `exp/`; code `vlm_compare/` writes data `vlm/`. `summer_arms/` is on both sides; both are live.
+   - `go2/data/memory_lab/`: its **data** (untracked). Same subfolder names on both sides since 2026-11-05 (R6:
+     data `exp/` → `experiments/`, `vlm/` → `vlm_compare/`; `exp` and `vlm` remain as symlinks). `summer_arms/`
+     is on both sides.
 4. **`self_improve`, seven places.**
    - `prior_work/src/self_improve/`: **canonical code**.
    - `prior_work/results/self_improve/`: its runs.
@@ -238,17 +239,20 @@ where an item is not done yet.
 - 24 of the rewritten files are untracked (the camera-ready sessions never committed them, e.g. all of
   `papers/memory_workshop/camera_ready/`). They are edited in place but not committed.
 
-**R6. Make the `memory_lab` data names match the code** (small).
-- `mv go2/data/memory_lab/exp go2/data/memory_lab/experiments` and
-  `mv go2/data/memory_lab/vlm go2/data/memory_lab/vlm_compare`.
-- Update:
-  - `go2/memory_lab/experiments/common.py` (line 21, `EXP`) and `junk.py` (line 17);
-  - `experiments/pipeline_0615.sh`, `experiments/run_e2_when_frozen.sh`, `experiments/README.md`;
-  - `report/build_page.py` (lines 5, 132-135);
-  - `vlm_compare/common.py` (line 19, `OUT`) and the `vlm/...` mentions in `vlm_compare/*.py` docstrings.
-- Leave `summer_arms/` (808 files name `go2/data/memory_lab/...` by absolute path, nearly all inside
-  `summer_arms`, so that side must not move).
-- Do it only after the summer_arms run has finished. Optional: the READMEs now explain the mismatch.
+**R6. Make the `memory_lab` data names match the code.** **DONE 2026-11-05 23:45**, after the Go2 runner exited
+("STEP1 ALL DONE 23:44:42"; pids 313353 and 575219 gone; nothing open under `exp/` or `vlm/`).
+- `go2/data/memory_lab/exp` → `go2/data/memory_lab/experiments`, `go2/data/memory_lab/vlm` →
+  `go2/data/memory_lab/vlm_compare`, with symlinks `exp -> experiments` and `vlm -> vlm_compare`, so absolute paths
+  in data files and notes still resolve. Not in git (`go2/data/` is ignored).
+- Code rewritten: `experiments/common.py` (`EXP`), `experiments/junk.py` (`OUT`), `experiments/pipeline_0615.sh`,
+  `experiments/run_e2_when_frozen.sh`, `experiments/README.md`, `report/build_page.py` (docstring and the four
+  loads), `vlm_compare/common.py` (`OUT`), plus `vlm/...` mentions in `vlm_compare/*.py` docstrings and README.
+  Those folders were never committed by the session that wrote them, so the edits are in place but **not in git**.
+  Only `go2/memory_lab/README.md` is.
+- Checked: everything compiles, the `.sh` files pass `bash -n`, and `vlm_compare/report.py` prints its tables.
+  `report/build_page.py --out <scratch>` rebuilds the 2.24 MB page with the experiments and VLM sections loaded
+  (not "not available").
+- `summer_arms/` was not touched.
 
 **R7. Point the top-level docs at this map.** **DONE 2026-11-05.** `README.md` now points at `REPO_MAP.md` and has
 rows for `go2/memory_lab/`, `go2/localization/`, `prior_work/papers/`, `_archive/` and `REPO_MAP.md`.
