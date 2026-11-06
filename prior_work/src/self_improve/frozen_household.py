@@ -46,14 +46,14 @@ from baselines.types import DAY_SECONDS, ON_PERSON, OUT_OF_HOUSE
 # with a household-clustered error of 4.2 - so its return is not a change and no arm
 # can be measured on it.
 FROZEN_BANKS = pathlib.Path(
-    "/home/oliver/robot/dynamic_home_eqa/results/self_improve/runs/illness_v1/banks")
+    "/home/oliver/robot/dynamic_home_eqa/prior_work/results/self_improve/runs/illness_v1/banks")
 
 SUPERSEDED_ILLNESS_V2 = pathlib.Path(
-    "/home/oliver/robot/dynamic_home_eqa/results/self_improve/runs/illness_v2/banks")
+    "/home/oliver/robot/dynamic_home_eqa/prior_work/results/self_improve/runs/illness_v2/banks")
 
 # The earlier scenarios, kept so the measurements that ruled them out reproduce.
 SICK10_PARTIAL_SUPERSEDED = pathlib.Path(
-    "/home/oliver/robot/dynamic_home_eqa/results/regime_search/sick10_partial/banks")
+    "/home/oliver/robot/dynamic_home_eqa_archive/results/regime_search/sick10_partial/banks")
 
 # The earlier scenario, kept only so the measurements that ruled it out can be
 # reproduced: there every asked object belongs to the sick resident, nearly all

@@ -195,17 +195,21 @@ None of this has been done. Each item gives the exact moves and what would have 
   `prior_work/results/memory_cl/retention_vs_generalisation.py` (lines 36, 39).
 - Result JSONs and prose that name the old path were not rewritten.
 
-**R4. Make the old `results/` paths resolve.** Pick one.
-- (a) Add a symlink `dynamic_home_eqa/results -> prior_work/results`, plus an ignore rule. Zero rewrites, and
-  every pre-move absolute path works again. Cost: one more look-alike at the top.
-- (b) Rewrite only code: `sed` `dynamic_home_eqa/results/` → `dynamic_home_eqa/prior_work/results/` in the `.py`
-  and `.sh` files that use it. Six code files were found:
-  `prior_work/corl2026_workshops/uncertainty_workshop/confidence_shift/driver/watch_fb.sh`,
-  `prior_work/results/memory_cl/{decaying_fidelity,retention_vs_generalisation}.py`,
-  `prior_work/results/theory/part2_change_evidence.py`,
-  `prior_work/src/self_improve/{frozen_household,three_prompts}.py`.
-  Never rewrite result JSONs (~180 files): they record what was run.
-- I'd suggest (b), after 11-06.
+**R4. Make the old `results/` paths resolve in code.** **DONE 2026-11-05, option (b): code only, no symlink.**
+- The pre-move absolute paths did not all go to `prior_work/results/`. `confidence_shift_2026-09-20/` and
+  `regime_search/` went to `dynamic_home_eqa_archive/results/` on 09-29, and `self_improve/` went to
+  `prior_work/results/` on 10-07. Each path was rewritten to wherever it exists now:
+  - `/home/oliver/robot/dynamic_home_eqa/results/{confidence_shift_2026-09-20,regime_search}` →
+    `/home/oliver/robot/dynamic_home_eqa_archive/results/...`
+  - `/home/oliver/robot/dynamic_home_eqa/results/self_improve` →
+    `/home/oliver/robot/dynamic_home_eqa/prior_work/results/self_improve`
+- Files: `prior_work/papers/uncertainty/confidence_shift/driver/watch_fb.sh` (then still under
+  `corl2026_workshops/uncertainty_workshop/`), `prior_work/results/memory_cl/{decaying_fidelity,retention_vs_generalisation}.py`,
+  `prior_work/results/theory/part2_change_evidence.py`, `prior_work/src/self_improve/{frozen_household,three_prompts}.py`.
+  Every rewritten path or template was checked to exist.
+- Result JSONs (~180 files) still name the old top-level `results/`; they record what was run and were not touched.
+- Not fixed, already broken before: the relative `../../../results/confidence_shift_2026-09-20/...` default in
+  `prior_work/src/baselines/patrol/leak_audit.py` (that strand is in `dynamic_home_eqa_archive/`).
 
 **R5. Group each paper's material in one place, after the 11-06 deadline.** The biggest clarity win, and also the
 most path updates.

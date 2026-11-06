@@ -14,7 +14,7 @@ import math
 import os
 import statistics as st
 
-REG = "/home/oliver/robot/dynamic_home_eqa/results/confidence_shift_2026-09-20/uq/regime/sick10_owner"
+REG = "/home/oliver/robot/dynamic_home_eqa_archive/results/confidence_shift_2026-09-20/uq/regime/sick10_owner"
 # The distribution-logging classical methods. Perpetua* logs NO dist anywhere in results/ (checked), so the
 # third member of F9's classical trio cannot be included here; the 24h timetable stands in its place and the
 # deliverable says so.

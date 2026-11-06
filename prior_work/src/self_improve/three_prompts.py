@@ -109,7 +109,7 @@ SUMMARY_CEILING_LIFTED = 24000
 WHOLESALE_MAX_TOKENS = 9000
 
 PILOT_BANKS = pathlib.Path(
-    "/home/oliver/robot/dynamic_home_eqa/results/self_improve/varied_homes/ten_homes/banks")
+    "/home/oliver/robot/dynamic_home_eqa/prior_work/results/self_improve/varied_homes/ten_homes/banks")
 """The ten varied_v2 pilot homes. NOT the default FROZEN_BANKS: `hh_s2_t03` exists in
 both bank sets and they are different households, so the bank path is always explicit.
 Older homes blurred the illness step and must not be used - see

@@ -34,11 +34,11 @@ import collections
 import math
 
 BANKS = "/home/oliver/robot/_archive/dynamic_home_eqa_fm/results/fm_memory/banks_f1/{hh}_t03.jsonl"
-LLM_CHAIN = ("/home/oliver/robot/dynamic_home_eqa/results/confidence_shift_2026-09-20/uq/"
+LLM_CHAIN = ("/home/oliver/robot/dynamic_home_eqa_archive/results/confidence_shift_2026-09-20/uq/"
              "llm_strategies/chain_person/nottold/{hh}_t03_{mem}_nottold_lookoff/run_log.jsonl")
 LLM_NAIVE = ("/home/oliver/robot/_archive/dynamic_home_eqa_fm/results/fm_memory/run1/"
              "{hh}_t03_naive_nottold_lookoff/run_log.jsonl")
-CLASSICAL = "/home/oliver/robot/dynamic_home_eqa/results/regime_search/sick10_owner/classical/{hh}_t03.jsonl"
+CLASSICAL = "/home/oliver/robot/dynamic_home_eqa_archive/results/regime_search/sick10_owner/classical/{hh}_t03.jsonl"
 CLASSICAL_BELIEF = "TimetableLookup(bin=2h,days=all,hl=72h)"
 
 HHS = [f"hh_s{i}" for i in range(10)]

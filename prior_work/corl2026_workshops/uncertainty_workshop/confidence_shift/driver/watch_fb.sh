@@ -1,7 +1,7 @@
 #!/bin/bash
 # Emit one line whenever something changes: an arm crosses a day boundary (64 answers), naive crosses a day,
 # an arm process disappears, arms_fb.log grows, or a Traceback appears. Poll every 60 s.
-R=/home/oliver/robot/dynamic_home_eqa/results/confidence_shift_2026-09-20
+R=/home/oliver/robot/dynamic_home_eqa_archive/results/confidence_shift_2026-09-20
 D=${1:-heldout_fb}; LABEL=${2:-t03}
 prev=""
 while true; do

@@ -31,7 +31,7 @@ OUT = os.path.join(HERE, "decaying_fidelity.md")
 
 NAIVE = ("/home/oliver/robot/_archive/dynamic_home_eqa_fm/results/fm_memory/run1/"
          "{hh}_t03_naive_nottold_lookoff/")
-RETR = ("/home/oliver/robot/dynamic_home_eqa/results/confidence_shift_2026-09-20/uq/"
+RETR = ("/home/oliver/robot/dynamic_home_eqa_archive/results/confidence_shift_2026-09-20/uq/"
         "llm_strategies/chain_person/nottold/{hh}_t03_retrieval_nottold_lookoff/")
 
 HHS = [f"hh_s{i}" for i in range(10)]
