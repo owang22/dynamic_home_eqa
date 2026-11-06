@@ -20,7 +20,7 @@ repo's import path. Most of it is finished. Two parts are still in use in Novemb
 | `coordination/` | the September screening-study board and usage meter | the **live** agent mailbox is `../coordination/` |
 | `tests/` | tests of the old strands | `../tests/` (one test of the shared package) and `../go2/tests/` |
 | `archive/`, `superseded/` | July-September material archived before the move | other archives: `../_archive/` (dated cleanups), `../../dynamic_home_eqa_archive/` |
-| `llm_prior_cache/` | an empty `self_improve/` folder created 2026-11-02 | the real cache is `../llm_prior_cache/` (run from `prior_work/`, the code uses `../llm_prior_cache/self_improve`) |
+| (no `llm_prior_cache/` here) | an empty stray of that name was archived 2026-11-05 | the real cache is `../llm_prior_cache/`; from `prior_work/`, pass `--cache ../llm_prior_cache/self_improve` (several scripts default to the cwd-relative `llm_prior_cache/self_improve` and would recreate the stray) |
 | `banks/`, `profiles/`, `configs/`, `atus/`, `casas/`, `docs/`, `reports/`, `visualization/` | inputs, configs and reports of the old strands | none |
 
 A full map of the repository, with sizes and the look-alike pairs, is in `../REPO_MAP.md`.

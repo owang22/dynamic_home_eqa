@@ -58,7 +58,7 @@ There is **no top-level `results/` any more**. It moved to `prior_work/results/`
 | `prior_work/archive/`, `prior_work/superseded/` | July-September material archived before the move | nobody | finished | 52 M | 2026-09-09 |
 | `prior_work/banks/`, `profiles/`, `configs/`, `atus/`, `casas/` | inputs of the old strands (household banks, profiles, time-use data) | `prior_work/src/*` | finished | 142 M | 2026-09-22 |
 | `prior_work/reports/`, `docs/`, `visualization/`, `tests/` | write-ups, docs, viewers and tests of the old strands | - | finished | 4.2 M | 2026-10-07 |
-| `prior_work/llm_prior_cache/` | an **empty** `self_improve/` folder created 2026-11-02 17:57 (a run from the wrong cwd?) | none found | stray | 8 K | 2026-11-02 |
+| ~~`prior_work/llm_prior_cache/`~~ | was an empty stray; archived 2026-11-05 (R8). Scripts run from `prior_work/` without `--cache ../llm_prior_cache/self_improve` recreate it | - | archived | - | - |
 
 ## Look-alikes, and which one is canonical
 
@@ -87,8 +87,8 @@ There is **no top-level `results/` any more**. It moved to `prior_work/results/`
    - `prior_work/results/self_improve/`: its runs.
    - `prior_work/papers/csir/paper/`: **canonical CSIR paper source** (old path `results/self_improve/paper` is a symlink).
    - `data/situation_sim/self_improve/`: the household banks it reads (946 M).
-   - `llm_prior_cache/self_improve/`: **canonical cache**. `prior_work/llm_prior_cache/self_improve/` is an empty
-     stray.
+   - `llm_prior_cache/self_improve/`: **canonical cache**. An empty `prior_work/llm_prior_cache/self_improve/` was
+     archived (R8); if it reappears, a run missed the real cache.
    - `go2/memory_lab/summer_arms/`: the same memory arms re-run on the Go2.
    - `/home/oliver/robot/self-improving-robot-mem/`: the public **release** (finished).
 5. **`camera_ready` and `memoryWorkshop`.** Since 2026-11-05 everything for a paper is under `prior_work/papers/`
@@ -157,7 +157,7 @@ Other siblings, not releases:
 - `datasets` is a symlink to `/mnt/nvme/oliver/robot/datasets/`.
 - Five loose `*.py` files from April-May (Cosmos video evals) also sit at this level.
 
-## What this cleanup did (2026-11-05)
+## What the first cleanup pass did (2026-11-05, before the restructure)
 
 - Moved 46 dead backup files (1.46 MB) into `_archive/2026-11-05/`, keeping their relative paths:
   - 43 `*.bak_*` files from `go2/lab_agent/` (5 of them from `hierarchy/`);
@@ -168,7 +168,8 @@ Other siblings, not releases:
   none is in an excluded tree. The list, with reasons, is in `_archive/2026-11-05/INDEX.md`.
 - Added READMEs that point at the look-alikes: `go2/memory_lab/README.md`, `prior_work/README.md`,
   `prior_work/results/README.md`, `prior_work/coordination/README.md`.
-- Nothing was deleted, renamed or rewritten, and no active tree was touched.
+- Nothing was deleted, renamed or rewritten, and no active tree was touched. (The restructure below came later
+  the same day.)
 
 ## Restructure R1-R8 (Oliver approved all of it on 2026-11-05)
 
