@@ -29,7 +29,7 @@ import math
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "decaying_fidelity.md")
 
-NAIVE = ("/home/oliver/robot/dynamic_home_eqa_fm/results/fm_memory/run1/"
+NAIVE = ("/home/oliver/robot/_archive/dynamic_home_eqa_fm/results/fm_memory/run1/"
          "{hh}_t03_naive_nottold_lookoff/")
 RETR = ("/home/oliver/robot/dynamic_home_eqa/results/confidence_shift_2026-09-20/uq/"
         "llm_strategies/chain_person/nottold/{hh}_t03_retrieval_nottold_lookoff/")
@@ -909,7 +909,7 @@ def main():
       "the headline uses the same-bin anchor, which no patrol line can enter because questions only "
       "occur between 07:00 and 22:59.")
     w("- **The buffer arm comes from a different results tree** "
-      "(`dynamic_home_eqa_fm/results/fm_memory/run1/`) because there is no naive arm under "
+      "(`_archive/dynamic_home_eqa_fm/results/fm_memory/run1/`) because there is no naive arm under "
       "`chain_person/nottold`. It was verified in the earlier analysis to be the same bank: identical "
       "question ids, truths and row counts per household. That check is re-run implicitly here - the "
       "two arms' run logs have identical question id sets and identical truths in all ten households.")

@@ -63,10 +63,11 @@ There is **no top-level `results/` any more**. It moved to `prior_work/results/`
 
 1. **Three `dynamic_home_eqa` trees, plus five archives.**
    - `dynamic_home_eqa/`: **canonical**, the repository (branch `main`).
-   - `dynamic_home_eqa_fm/`: a **git worktree of this same repo** on branch `fm-memory`, last commit 2026-09-21
-     (d721aa64c), 18 uncommitted changes. Stale, but `prior_work/src/self_improve/frozen_household.py`,
-     `prior_work/src/baselines/patrol/leak_audit.py` and `prior_work/results/memory_cl/*.py` read
-     `dynamic_home_eqa_fm/results/fm_memory/` by absolute path, so it is still a data source.
+   - `/home/oliver/robot/_archive/dynamic_home_eqa_fm/` (moved there 2026-11-05 by R3; the old path
+     `/home/oliver/robot/dynamic_home_eqa_fm` is now a symlink to it): a **git worktree of this same repo** on
+     branch `fm-memory`, stale since 2026-09-21. Still a data source: `prior_work/src/self_improve/frozen_household.py`,
+     `prior_work/src/baselines/patrol/leak_audit.py` and `prior_work/results/memory_cl/*.py` read its
+     `results/fm_memory/` (1.0 G, untracked) by absolute path, now the `_archive/` one.
    - `dynamic_home_eqa_archive/`: 13 G **moved out** of the repo on 2026-09-29 (`ARCHIVE_MANIFEST.md`). Not git.
    - In the repo: `_archive/<date>/` (cleanups), `prior_work/archive/` and `prior_work/superseded/` (summer).
 2. **`results/` folders.**
@@ -142,7 +143,8 @@ which Oliver made himself. `reproduce.sh` runs 50 checks, CPU only. Its source i
 2026-11-05.
 
 Other siblings, not releases:
-- `dynamic_home_eqa_fm/` and `dynamic_home_eqa_archive/` are covered under look-alike 1.
+- `_archive/dynamic_home_eqa_fm/` (old path `dynamic_home_eqa_fm` is a symlink) and `dynamic_home_eqa_archive/`
+  are covered under look-alike 1. `_archive/` at this level is for archived worktrees and loose files.
 - `explore-eqa/` (2.5 G) is a clone of Stanford-ILIAD/explore-eqa (upstream 2024) with local edits.
 - `moving-object-eqa/` (50 M) is Oliver's June project on EXPRESS-Bench (`owang22/moving-object-eqa`).
 - `partnr-planner/` (393 M) is a clean clone of facebookresearch/partnr-planner.
@@ -182,15 +184,16 @@ None of this has been done. Each item gives the exact moves and what would have 
   `/home/oliver/robot/dynamic_home_eqa/prior_work/coordination/usage_statusline.py`.
 - Check first that the script's own paths still resolve; it was written before the move.
 
-**R3. Retire the `fm-memory` worktree** (frees the name `dynamic_home_eqa_fm`).
-- First commit or stash its 18 uncommitted changes on `fm-memory`.
-- Then `git worktree move ../dynamic_home_eqa_fm ../dynamic_home_eqa_archive/worktree_fm`.
-- Rewrite these absolute paths `dynamic_home_eqa_fm/results/fm_memory/...` → `dynamic_home_eqa_archive/worktree_fm/results/fm_memory/...`:
+**R3. Retire the `fm-memory` worktree.** **DONE 2026-11-05.**
+- Committed its 15 uncommitted code files on `fm-memory` (e52f55222). Left uncommitted: `results/fm_memory/`
+  (1.0 G), `data/situation_sim/fm_memory_f1/` (28 M), one log.
+- `git worktree move` to **`/home/oliver/robot/_archive/dynamic_home_eqa_fm`**; symlink left at
+  `/home/oliver/robot/dynamic_home_eqa_fm`, so the 10 result JSONs and notes naming the old path still resolve.
+- Rewrote `/home/oliver/robot/dynamic_home_eqa_fm/` → `/home/oliver/robot/_archive/dynamic_home_eqa_fm/` in:
   `prior_work/src/self_improve/frozen_household.py` (lines 4, 63), `prior_work/src/baselines/patrol/leak_audit.py`
   (lines 20-24), `prior_work/results/memory_cl/decaying_fidelity.py` (line 32),
   `prior_work/results/memory_cl/retention_vs_generalisation.py` (lines 36, 39).
-- Leave the result JSONs and prose that name the old path; 14 files in all.
-- The first two files belong to the camera-ready session, so this waits until 11-06 or later.
+- Result JSONs and prose that name the old path were not rewritten.
 
 **R4. Make the old `results/` paths resolve.** Pick one.
 - (a) Add a symlink `dynamic_home_eqa/results -> prior_work/results`, plus an ignore rule. Zero rewrites, and

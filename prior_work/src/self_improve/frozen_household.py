@@ -1,7 +1,7 @@
 """One frozen household: its rooms, its places, and where everything really is.
 
 We read the frozen question banks at
-/home/oliver/robot/dynamic_home_eqa_fm/results/fm_memory/banks_f1 and never
+/home/oliver/robot/_archive/dynamic_home_eqa_fm/results/fm_memory/banks_f1 and never
 write to them. Nothing here reaches a prompt: this is the harness side of the
 line, the part that knows the truth.
 
@@ -60,7 +60,7 @@ SICK10_PARTIAL_SUPERSEDED = pathlib.Path(
 # of them land on the same coffee table, and the sick window is easier than
 # ordinary life rather than harder.
 OWNER_ONLY_BANKS_RULED_OUT = pathlib.Path(
-    "/home/oliver/robot/dynamic_home_eqa_fm/results/fm_memory/banks_f1")
+    "/home/oliver/robot/_archive/dynamic_home_eqa_fm/results/fm_memory/banks_f1")
 
 # The simulator files a carried object under a pretend room of this name. It is
 # not a room you can walk into, so no look can reach it.

@@ -17,11 +17,11 @@ import sys
 from baselines.patrol.leak_check import find_leaks
 
 ENGLISH = {"cause", "causes", "reason"}
-DEFAULT = ["/home/oliver/robot/dynamic_home_eqa_fm/results/fm_memory/run1/*",
-           "/home/oliver/robot/dynamic_home_eqa_fm/results/fm_memory/run2_told/*",
-           "/home/oliver/robot/dynamic_home_eqa_fm/results/fm_memory/run3_toldret/*",
-           "/home/oliver/robot/dynamic_home_eqa_fm/results/fm_memory/partial/*",
-           "/home/oliver/robot/dynamic_home_eqa_fm/results/fm_memory/partial_told/*",
+DEFAULT = ["/home/oliver/robot/_archive/dynamic_home_eqa_fm/results/fm_memory/run1/*",
+           "/home/oliver/robot/_archive/dynamic_home_eqa_fm/results/fm_memory/run2_told/*",
+           "/home/oliver/robot/_archive/dynamic_home_eqa_fm/results/fm_memory/run3_toldret/*",
+           "/home/oliver/robot/_archive/dynamic_home_eqa_fm/results/fm_memory/partial/*",
+           "/home/oliver/robot/_archive/dynamic_home_eqa_fm/results/fm_memory/partial_told/*",
            os.path.join(os.path.dirname(__file__), "../../../results/confidence_shift_2026-09-20/uq/llm_strategies/chain_person/*/*")]
 
 
