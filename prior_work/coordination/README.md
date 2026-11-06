@@ -7,5 +7,5 @@ September screening studies, moved here with the rest of the old top level on 20
 **Not the live one.** The current mailbox between the cheetah, Z690 and H100 agents is the top-level
 `../../coordination/` (rules in `../../COORDINATION.md`).
 
-Note: `~/.claude/settings.json` still points its status line at the pre-move path
-`/home/oliver/robot/dynamic_home_eqa/coordination/usage_statusline.py`, which no longer exists; the script is here.
+**In use:** the status line in `~/.claude/settings.json` runs `usage_statusline.py` from this folder (since
+2026-11-05; before that it pointed at the pre-move path). Don't move this folder or that script.

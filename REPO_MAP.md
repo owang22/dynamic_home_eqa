@@ -108,8 +108,8 @@ There is **no top-level `results/` any more**. It moved to `prior_work/results/`
      - `prior_work/papers/csir/submitted_copy/`: the 10-02 copy (was `corl2026_workshops/csir_continually_self_improving_robots/`).
    - Uncertainty: `prior_work/papers/uncertainty/` (was `corl2026_workshops/uncertainty_workshop/`).
 6. **`coordination`.** `coordination/` is the **live** mailbox. `prior_work/coordination/` is the September board.
-   `~/.claude/settings.json` still points its status line at `dynamic_home_eqa/coordination/usage_statusline.py`,
-   which moved to `prior_work/coordination/` on 10-07, so that status line is broken.
+   The status line in `~/.claude/settings.json` runs `prior_work/coordination/usage_statusline.py` (fixed 2026-11-05),
+   so don't move that folder.
 7. **`src` and `tests`.**
    - `src/dynamic_home_eqa/`: **canonical** shared package.
    - `prior_work/src/`: old strands.
