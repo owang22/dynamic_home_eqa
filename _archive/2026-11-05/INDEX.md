@@ -5,7 +5,7 @@ file keeps its original relative path under `_archive/2026-11-05/`, so `go2/lab_
 `_archive/2026-11-05/go2/lab_agent/server.py.bak_X`. To put one back: `mv _archive/2026-11-05/<path> <path>`
 (or `git mv` for the one tracked file).
 
-46 files, 1,455,700 bytes (1.46 MB). One was tracked by git (moved with `git mv`, so `git log
+46 files in the first pass, 1,455,700 bytes (1.46 MB), plus five more later the same day (50,577 bytes). One was tracked by git (moved with `git mv`, so `git log
 --follow` still traces it); the other 45 were untracked and stay ignored here through the `*.bak_*` rule in
 `.gitignore`, so only this index is in git for them.
 
@@ -80,11 +80,25 @@ file keeps its original relative path under `_archive/2026-11-05/`, so `go2/lab_
 | `go2/lab_agent/web.py.bak_2026-10-24_pre_monitor` | `_archive/2026-11-05/go2/lab_agent/web.py.bak_2026-10-24_pre_monitor` | 21,685 | 2026-10-23 17:58 | untracked | backup of `web.py` before an edit; current `web.py` is next to where it was |
 | `go2/lab_agent/web.py.bak_2026-10-24_pre_stopresume` | `_archive/2026-11-05/go2/lab_agent/web.py.bak_2026-10-24_pre_stopresume` | 23,487 | 2026-10-24 16:36 | untracked | backup of `web.py` before an edit; current `web.py` is next to where it was |
 
+### Added later the same day (R1, after Oliver's OK)
+
+These five were held back above because prose logs name them. Oliver approved moving them; the prose now
+points here (`go2/OVERNIGHT_2026-10-23.md`, and `go2/data/memory_lab/lead_notes.md` once the Go2 run there had
+finished). Nothing had them open (`lsof +D go2/lab_agent` was empty), and the live console writes only under
+`go2/data/lab_agent/`, not `go2/lab_agent/`.
+
+| original path | new path | size (bytes) | last modified | git | why |
+|---|---|---|---|---|---|
+| `go2/lab_agent/memory.py.bak_2026-10-23` | `_archive/2026-11-05/go2/lab_agent/memory.py.bak_2026-10-23` | 14,984 | 2026-10-22 15:45 | untracked | backup of `memory.py` before an edit; current `memory.py` is next to where it was |
+| `go2/lab_agent/server.py.bak_2026-10-23` | `_archive/2026-11-05/go2/lab_agent/server.py.bak_2026-10-23` | 20,091 | 2026-10-22 15:45 | untracked | backup of `server.py` before an edit; current `server.py` is next to where it was |
+| `go2/lab_agent/SYSTEM.md.bak_2026-10-23` | `_archive/2026-11-05/go2/lab_agent/SYSTEM.md.bak_2026-10-23` | 3,207 | 2026-10-22 15:46 | untracked | backup of `SYSTEM.md` before an edit; current `SYSTEM.md` is next to where it was |
+| `go2/lab_agent/README.md.bak_2026-10-23` | `_archive/2026-11-05/go2/lab_agent/README.md.bak_2026-10-23` | 4,320 | 2026-10-22 16:04 | untracked | backup of `README.md` before an edit; current `README.md` is next to where it was |
+| `go2/lab_agent/SYSTEM.md.bak_2026-10-25_pre_readingtools` | `_archive/2026-11-05/go2/lab_agent/SYSTEM.md.bak_2026-10-25_pre_readingtools` | 7,975 | 2026-10-25 07:32 | untracked | backup of `SYSTEM.md` before an edit; current `SYSTEM.md` is next to where it was |
+
 ## Seen but not moved (listed in `../../REPO_MAP.md`, "Proposed restructure")
 
-- `go2/lab_agent/{memory.py,server.py,SYSTEM.md,README.md}.bak_2026-10-23` and
-  `go2/lab_agent/SYSTEM.md.bak_2026-10-25_pre_readingtools`: named in prose logs.
-- `go2/data/lab_agent/{index.jsonl.bak_2026-10-23_pre_backfill, index.jsonl.bak_2026-10-28_1847_pre_merge,
+- (The five `go2/lab_agent/` backups first listed here were moved later the same day; see the table above.)
+- **Still in place:** `go2/data/lab_agent/{index.jsonl.bak_2026-10-23_pre_backfill, index.jsonl.bak_2026-10-28_1847_pre_merge,
   places.json.bak_2026-10-23_oldmap}`: in the directory the live console writes; the first is named in
   `go2/OVERNIGHT_2026-10-23.md`.
 

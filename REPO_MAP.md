@@ -170,24 +170,22 @@ Other siblings, not releases:
   `prior_work/results/README.md`, `prior_work/coordination/README.md`.
 - Nothing was deleted, renamed or rewritten, and no active tree was touched.
 
-## Proposed restructure (needs Oliver's OK)
+## Restructure R1-R8 (Oliver approved all of it on 2026-11-05)
 
-None of this has been done. Each item gives the exact moves and what would have to change.
+Each item says whether it is done, what moved where, and what was rewritten. The original proposal text is kept
+where an item is not done yet.
 
-**R1. Finish the backup sweep after the console is stopped** (small, safe).
-- `go2/lab_agent/{memory.py,server.py,SYSTEM.md,README.md}.bak_2026-10-23` and
-  `go2/lab_agent/SYSTEM.md.bak_2026-10-25_pre_readingtools` go to `_archive/<date>/go2/lab_agent/`.
-- `go2/data/lab_agent/{index.jsonl.bak_2026-10-23_pre_backfill, index.jsonl.bak_2026-10-28_1847_pre_merge,
-  places.json.bak_2026-10-23_oldmap}` go to `_archive/<date>/go2/data/lab_agent/`.
-- To update: the prose mentions in `go2/OVERNIGHT_2026-10-23.md` (lines 45, 52) and
-  `go2/data/memory_lab/lead_notes.md` (line 137). Optionally add a one-line pointer in each.
-- Skipped now because the prose names them and the console writes into `go2/data/lab_agent/`.
+**R1. Finish the backup sweep.** **DONE in part, 2026-11-05.**
+- Moved: `go2/lab_agent/{memory.py,server.py,SYSTEM.md,README.md}.bak_2026-10-23` and
+  `go2/lab_agent/SYSTEM.md.bak_2026-10-25_pre_readingtools` → `_archive/2026-11-05/go2/lab_agent/` (listed in
+  its INDEX.md). The console writes only under `go2/data/lab_agent/`, and nothing had these open. Pointer added in
+  `go2/OVERNIGHT_2026-10-23.md`.
+- **Left in place:** `go2/data/lab_agent/{index.jsonl.bak_2026-10-23_pre_backfill,
+  index.jsonl.bak_2026-10-28_1847_pre_merge, places.json.bak_2026-10-23_oldmap}`. The live console (pids 180228,
+  1628) writes in that folder. Move them when the console is stopped.
 
-**R2. Fix the broken status line** (Oliver's config).
-- In `~/.claude/settings.json`, change
-  `/home/oliver/robot/dynamic_home_eqa/coordination/usage_statusline.py` to
-  `/home/oliver/robot/dynamic_home_eqa/prior_work/coordination/usage_statusline.py`.
-- Check first that the script's own paths still resolve; it was written before the move.
+**R2. Fix the broken status line.** **DONE by Oliver's coordinator, 2026-11-05.** `~/.claude/settings.json` now points at
+`prior_work/coordination/usage_statusline.py`. Don't move `prior_work/coordination/`.
 
 **R3. Retire the `fm-memory` worktree.** **DONE 2026-11-05.**
 - Committed its 15 uncommitted code files on `fm-memory` (e52f55222). Left uncommitted: `results/fm_memory/`
