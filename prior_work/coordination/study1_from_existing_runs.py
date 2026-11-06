@@ -14,7 +14,7 @@ What it reads
 
 How it scores
   "first guess right" is `found_at_step == 1` on a `kind == "search"` row, exactly as
-  results/self_improve/paper/scripts/paper_data.py:share(..., "first") does, and as
+  papers/csir/paper/scripts/paper_data.py:share(..., "first") does, and as
   questions_answered.md section 6 says (searches only ever open rooms, so it is room level).
   The denominator is every search row in the window; `found_at_step` is always filled
   (questions_answered.md section 13), so nothing is dropped.
@@ -35,7 +35,7 @@ import sys
 
 ROOT = pathlib.Path("/home/oliver/robot/dynamic_home_eqa")
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "results/self_improve/paper/scripts"))
+sys.path.insert(0, str(ROOT / "papers/csir/paper/scripts"))
 import paper_data as D  # noqa: E402
 
 WAVES = {
@@ -124,7 +124,7 @@ def main():
             del cells[label]
 
     # last-seen with the first illness deleted from its trail: same bank, same questions, no
-    # model (results/self_improve/paper/scripts/last_seen_without_the_first_illness.py)
+    # model (papers/csir/paper/scripts/last_seen_without_the_first_illness.py)
     label = "last_seen_no_model [first illness deleted]"
     cells[label] = {}
     for h in HOMES:

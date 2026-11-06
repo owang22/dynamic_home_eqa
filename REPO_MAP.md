@@ -51,8 +51,9 @@ There is **no top-level `results/` any more**. It moved to `prior_work/results/`
 | path | what | written by / read by | status | size | last modified |
 |---|---|---|---|---|---|
 | `prior_work/src/` | code of the old strands (self_improve, baselines, situation_sim, revamp_v2, dynbelief, ...) | run as `cd prior_work && PYTHONPATH=src`; `go2/memory_lab/summer_arms/` imports `self_improve` and `baselines` | `self_improve/`, `baselines/` in use (owned by another session); rest finished | 9.6 M | 2026-11-03 |
-| `prior_work/results/` | their outputs and the two camera-readies; see `prior_work/results/README.md` | `prior_work/src/*`, paper scripts | camera-readies active; rest finished | 23 G (18 G is `self_improve/`) | 2026-11-05 |
-| `prior_work/corl2026_workshops/` | 2026-10-02 **copies** of the three workshop submissions (CSIR, memory, uncertainty) | hand-copied; uncertainty folder has poster figures from 11-05 | finished | 20 M | 2026-11-05 |
+| `prior_work/results/` | outputs of the old strands, incl. the CSIR camera-ready runs (`self_improve/camera_ready/`); see `prior_work/results/README.md`. `self_improve/paper` and `memoryWorkshop` are symlinks into `papers/` | `prior_work/src/*`, paper scripts | finished | 20 G | 2026-11-05 |
+| `prior_work/papers/` | **one folder per workshop paper** (since 2026-11-05): `csir/` (paper, link to the runs, submitted copy), `memory_workshop/` (draft, camera_ready, submitted copy), `uncertainty/`; see `prior_work/papers/README.md` | paper scripts, run from `prior_work/` | finished (papers submitted) | 3.2 G | 2026-11-05 |
+| `prior_work/corl2026_workshops/` | only its README and three symlinks into `papers/` | - | superseded by `papers/` | 8 K | 2026-11-05 |
 | `prior_work/coordination/` | September screening-study board and usage meter | nobody | finished | 5.0 M | 2026-10-07 |
 | `prior_work/archive/`, `prior_work/superseded/` | July-September material archived before the move | nobody | finished | 52 M | 2026-09-09 |
 | `prior_work/banks/`, `profiles/`, `configs/`, `atus/`, `casas/` | inputs of the old strands (household banks, profiles, time-use data) | `prior_work/src/*` | finished | 142 M | 2026-09-22 |
@@ -84,24 +85,28 @@ There is **no top-level `results/` any more**. It moved to `prior_work/results/`
 4. **`self_improve`, seven places.**
    - `prior_work/src/self_improve/`: **canonical code**.
    - `prior_work/results/self_improve/`: its runs.
-   - `prior_work/results/self_improve/paper/`: **canonical CSIR paper source**.
+   - `prior_work/papers/csir/paper/`: **canonical CSIR paper source** (old path `results/self_improve/paper` is a symlink).
    - `data/situation_sim/self_improve/`: the household banks it reads (946 M).
    - `llm_prior_cache/self_improve/`: **canonical cache**. `prior_work/llm_prior_cache/self_improve/` is an empty
      stray.
    - `go2/memory_lab/summer_arms/`: the same memory arms re-run on the Go2.
    - `/home/oliver/robot/self-improving-robot-mem/`: the public **release** (finished).
-5. **`camera_ready` and `memoryWorkshop`.**
+5. **`camera_ready` and `memoryWorkshop`.** Since 2026-11-05 everything for a paper is under `prior_work/papers/`
+   (old paths are symlinks).
    - Memory workshop:
-     - `prior_work/results/memoryWorkshop/camera_ready/`: **canonical**, live, due 11-06.
-     - `prior_work/results/memoryWorkshop/`: the September draft.
-     - `prior_work/corl2026_workshops/memory_for_robot_foundation_models/memoryWorkshop_pdf_and_checks/`: a 10-02 copy.
-     - `prior_work/corl2026_workshops/csir_continually_self_improving_robots/draft_pdf_from_results_memoryWorkshop/`:
-       a copy of the same draft, filed under CSIR.
+     - `prior_work/papers/memory_workshop/camera_ready/`: **canonical** camera-ready (was `results/memoryWorkshop/camera_ready/`).
+     - `prior_work/papers/memory_workshop/`: the September draft at its top (was `results/memoryWorkshop/`).
+     - `prior_work/papers/memory_workshop/submitted_copy/`: the 10-02 copy (was `corl2026_workshops/memory_for_robot_foundation_models/`).
+     - `prior_work/papers/csir/submitted_copy/draft_pdf_from_results_memoryWorkshop/`: a copy of the same draft,
+       filed under CSIR.
      - `/home/oliver/robot/memory-for-home-robots/`: the release.
    - CSIR:
-     - `prior_work/results/self_improve/paper/`: **canonical paper**. Its figures are in `figures/camera_ready/`.
-     - `prior_work/results/self_improve/camera_ready/`: the CSIR camera-ready **runs**.
-     - `prior_work/corl2026_workshops/csir_continually_self_improving_robots/`: the 10-02 copy.
+     - `prior_work/papers/csir/paper/`: **canonical paper** (was `results/self_improve/paper/`). Its figures are in
+       `figures/camera_ready/`.
+     - `prior_work/results/self_improve/camera_ready/`: the CSIR camera-ready **runs**, not moved (the port-8300
+       Qwen server runs inside it); `prior_work/papers/csir/camera_ready_runs` links to it.
+     - `prior_work/papers/csir/submitted_copy/`: the 10-02 copy (was `corl2026_workshops/csir_continually_self_improving_robots/`).
+   - Uncertainty: `prior_work/papers/uncertainty/` (was `corl2026_workshops/uncertainty_workshop/`).
 6. **`coordination`.** `coordination/` is the **live** mailbox. `prior_work/coordination/` is the September board.
    `~/.claude/settings.json` still points its status line at `dynamic_home_eqa/coordination/usage_statusline.py`,
    which moved to `prior_work/coordination/` on 10-07, so that status line is broken.
@@ -124,7 +129,7 @@ There is **no top-level `results/` any more**. It moved to `prior_work/results/`
 **`memory-for-home-robots/`: release, don't modify.** The public code, prompts and data release for the memory
 workshop paper "How should a home robot update its memories when human routines change?". It is one commit
 (27b0b57, 2026-11-05 00:13), pushed to `github.com/nesl/memory-for-home-robots`. It was built from
-`prior_work/results/memoryWorkshop/` (the September draft) and the camera-ready analyses. It is self-contained:
+`prior_work/papers/memory_workshop/` (the September draft) and the camera-ready analyses. It is self-contained:
 `reproduce.sh`, `NUMBERS.md`, `analysis/`, `results/`, `src/`. If the camera-ready changes a number after 11-05,
 the release has to be updated separately, from its own clone.
 
@@ -133,13 +138,13 @@ workshop paper ("being right and knowing when you are wrong come apart"). It hol
 captions, claims and numbers, the narrative and methods notes, the claim audit, and the code and data behind
 them. There is no paper draft. One commit (71678ca, 2026-11-05 01:16), pushed to
 `github.com/nesl/uncertainty-for-home-robot-exploration`. Its in-repo counterpart is
-`prior_work/corl2026_workshops/uncertainty_workshop/` (paper material and the confidence-shift code).
+`prior_work/papers/uncertainty/` (paper material and the confidence-shift code).
 
 **`self-improving-robot-mem/`: release, finished, don't touch.** The public release for the CSIR paper on
 continually self-improving robot memory (last-seen, last-seen nightly, claim store, + today's sightings, + history,
 ACE-style). It is pushed to `github.com/nesl/self-improving-robot-mem`; the last push was 25ecdde on 2026-11-04,
 which Oliver made himself. `reproduce.sh` runs 50 checks, CPU only. Its source is
-`prior_work/results/self_improve/paper/` and `prior_work/src/self_improve/`. Oliver declared the paper finished on
+`prior_work/papers/csir/paper/` and `prior_work/src/self_improve/`. Oliver declared the paper finished on
 2026-11-05.
 
 Other siblings, not releases:
@@ -211,26 +216,28 @@ None of this has been done. Each item gives the exact moves and what would have 
 - Not fixed, already broken before: the relative `../../../results/confidence_shift_2026-09-20/...` default in
   `prior_work/src/baselines/patrol/leak_audit.py` (that strand is in `dynamic_home_eqa_archive/`).
 
-**R5. Group each paper's material in one place, after the 11-06 deadline.** The biggest clarity win, and also the
-most path updates.
-- Create `prior_work/papers/` with:
-  - `csir/paper` ← `results/self_improve/paper`
-  - `csir/camera_ready_runs` ← `results/self_improve/camera_ready`
-  - `csir/submitted_copy` ← `corl2026_workshops/csir_continually_self_improving_robots`
-  - `memory_workshop/draft` ← the four loose files in `results/memoryWorkshop/`
-  - `memory_workshop/camera_ready` ← `results/memoryWorkshop/camera_ready`
-  - `memory_workshop/submitted_copy` ← `corl2026_workshops/memory_for_robot_foundation_models`
-  - `uncertainty/` ← `corl2026_workshops/uncertainty_workshop`
-- Use `git mv` for tracked files and `mv` for the untracked run cells (~2.5 G).
-- Must update:
-  - 55 code files name `results/self_improve/paper`, mostly `paper/scripts/*.py`, which use repo-relative paths;
-  - 8 code files name `results/self_improve/camera_ready` (the `run_*.sh` queues);
-  - 22 code files name `results/memoryWorkshop`;
-  - `STATUS.md` and `BRIEF.md` in both camera-ready folders;
-  - the memory notes in `~/.claude/projects/-home-oliver/memory/`.
-- `run_*.running.sh` copies hold absolute paths and are a record; leave them.
-- The three release repos cite these paths only in prose, and they must not be edited.
-- Leave `results/self_improve/` itself (18 G, its waves) where it is.
+**R5. Group each paper's material in one place.** **DONE 2026-11-05**, with one exception.
+- Moves (`git mv`; untracked contents moved with their folders), each leaving a **symlink at the old path**:
+  - `prior_work/results/self_improve/paper` → `prior_work/papers/csir/paper`
+  - `prior_work/results/memoryWorkshop` → `prior_work/papers/memory_workshop` (the three draft files stay at its
+    top rather than in a `draft/` subfolder, so the old paths keep resolving through one symlink)
+  - `prior_work/corl2026_workshops/csir_continually_self_improving_robots` → `prior_work/papers/csir/submitted_copy`
+  - `prior_work/corl2026_workshops/memory_for_robot_foundation_models` → `prior_work/papers/memory_workshop/submitted_copy`
+  - `prior_work/corl2026_workshops/uncertainty_workshop` → `prior_work/papers/uncertainty`
+- **Not moved:** `prior_work/results/self_improve/camera_ready/`. The Qwen3.8-27B vLLM server on port 8300
+  (pid 3134518, up since 11-02) has it as its working directory and writes `qwen_server.log` there.
+  `prior_work/papers/csir/camera_ready_runs` is a symlink to it. Move it when that server is restarted: `mv`, then
+  replace the link with the folder and leave a symlink at the old path.
+- Rewrote `results/self_improve/paper` → `papers/csir/paper`, `results/memoryWorkshop` → `papers/memory_workshop`
+  and `corl2026_workshops/<name>` → `papers/<new name>` in 61 `.py` and 3 `.sh` files, plus 5 instruction files
+  (`BRIEF.md`, the CSIR `STATUS.md`, three READMEs). `R / "paper/..."` and `SI / "paper/..."` became
+  `PAPER / "..."` in four scripts. Not rewritten, on purpose: result/data JSONs and `.txt` reports, the
+  `*.running.sh` launch records, prose notes, the release repos, other sessions' memory notes. All of those resolve
+  through the symlinks.
+- New `.gitignore` block for `prior_work/papers/` that mirrors the rules that applied at the old paths. The set of
+  untracked and ignored paths is unchanged.
+- 24 of the rewritten files are untracked (the camera-ready sessions never committed them, e.g. all of
+  `papers/memory_workshop/camera_ready/`). They are edited in place but not committed.
 
 **R6. Make the `memory_lab` data names match the code** (small).
 - `mv go2/data/memory_lab/exp go2/data/memory_lab/experiments` and
