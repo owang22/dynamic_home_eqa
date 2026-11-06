@@ -249,11 +249,9 @@ where an item is not done yet.
   `summer_arms`, so that side must not move).
 - Do it only after the summer_arms run has finished. Optional: the READMEs now explain the mismatch.
 
-**R7. Point the top-level docs at this map.**
-- In `README.md`'s "What is where" table, add rows for `go2/memory_lab/`, `go2/localization/`, `_archive/` and
-  `REPO_MAP.md`.
-- In `go2/README.md`'s folder table, add `memory_lab/`, `localization/`, `collection_analysis/`.
-- These are edits to existing files, so they were left out of this commit.
+**R7. Point the top-level docs at this map.** **DONE 2026-11-05.** `README.md` now points at `REPO_MAP.md` and has
+rows for `go2/memory_lab/`, `go2/localization/`, `prior_work/papers/`, `_archive/` and `REPO_MAP.md`.
+`go2/README.md`'s folder table gained `memory_lab/`, `localization/` and `collection_analysis/`.
 
 **R8. Strays and loose files.**
 - `prior_work/llm_prior_cache/` (empty) → `_archive/<date>/prior_work/llm_prior_cache/`. Do this after the camera-ready

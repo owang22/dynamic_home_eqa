@@ -9,6 +9,9 @@ studies that decide how its memory should work.
 | `console/` | clients of the control PC's console API (rounds, viewpoints, object anchors, logger) |
 | `evidence_memory/` | which memory keeps the right scenes and can look back at them; simulation + the lab tool `lab.py` |
 | `lab_routine_sim/` | can a model learn the lab's hidden routines (simulation, 2026-10-17) |
+| `memory_lab/` | memory-study code from 2026-10-25 on (memory systems, experiments, VLM comparison, diagnosis, grounded bench, summer arms); writes `data/memory_lab/`; see `memory_lab/README.md` |
+| `localization/` | offline localization study (2026-10-23): drift, pose-graph, visual relocalization; `localization/REPORT.md` |
+| `collection_analysis/` | merges picture descriptions into the lab agent's index (`data/lab_agent/index.jsonl`) |
 | `go2_patrol/`, `docker/`, `patches/`, `run.sh`, `check_connection.py`, `tests/` | the earlier route: the lab's ROS driver in Docker on cheetah (not used since 2026-10-14; see the end) |
 | `data/` | robot data, not in git: event logs, trail frames, patrol pictures, anchors |
 
