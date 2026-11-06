@@ -95,6 +95,12 @@ finished). Nothing had them open (`lsof +D go2/lab_agent` was empty), and the li
 | `go2/lab_agent/README.md.bak_2026-10-23` | `_archive/2026-11-05/go2/lab_agent/README.md.bak_2026-10-23` | 4,320 | 2026-10-22 16:04 | untracked | backup of `README.md` before an edit; current `README.md` is next to where it was |
 | `go2/lab_agent/SYSTEM.md.bak_2026-10-25_pre_readingtools` | `_archive/2026-11-05/go2/lab_agent/SYSTEM.md.bak_2026-10-25_pre_readingtools` | 7,975 | 2026-10-25 07:32 | untracked | backup of `SYSTEM.md` before an edit; current `SYSTEM.md` is next to where it was |
 
+### R8, the same day: an empty stray folder
+
+| original path | new path | size | last modified | git | why |
+|---|---|---|---|---|---|
+| `prior_work/llm_prior_cache/` (holding only an empty `self_improve/`) | `_archive/2026-11-05/prior_work/llm_prior_cache/` | empty | 2026-11-02 17:57 | untracked (ignored by `llm_prior_cache/`) | empty; the real cache is the top-level `llm_prior_cache/`. A `prior_work/src/self_improve` or `stronger_model` script run from `prior_work/` without `--cache ../llm_prior_cache/self_improve` uses the default `llm_prior_cache/self_improve` and recreates this folder (with cache misses) |
+
 ## Seen but not moved (listed in `../../REPO_MAP.md`, "Proposed restructure")
 
 - (The five `go2/lab_agent/` backups first listed here were moved later the same day; see the table above.)

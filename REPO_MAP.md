@@ -253,12 +253,16 @@ where an item is not done yet.
 rows for `go2/memory_lab/`, `go2/localization/`, `prior_work/papers/`, `_archive/` and `REPO_MAP.md`.
 `go2/README.md`'s folder table gained `memory_lab/`, `localization/` and `collection_analysis/`.
 
-**R8. Strays and loose files.**
-- `prior_work/llm_prior_cache/` (empty) → `_archive/<date>/prior_work/llm_prior_cache/`. Do this after the camera-ready
-  session confirms it doesn't create the folder on purpose: an `llm_prior_cache/self_improve` path given relative
-  to `prior_work/` would recreate it.
-- The five loose `/home/oliver/robot/*.py` Cosmos scripts → `/home/oliver/robot/cosmos_evals_2026-05/`. This is
-  outside the repo; grep `~` for their names first.
+**R8. Strays and loose files.** **DONE 2026-11-05.**
+- `prior_work/llm_prior_cache/` (empty) → `_archive/2026-11-05/prior_work/llm_prior_cache/` (in its INDEX.md).
+  Cause found: about ten scripts in `prior_work/src/{self_improve,stronger_model}/` default to the cwd-relative
+  `llm_prior_cache/self_improve`, so a run from `prior_work/` without `--cache ../llm_prior_cache/self_improve`
+  recreates the folder and misses the real cache. Not changed. A symlink `prior_work/llm_prior_cache ->
+  ../llm_prior_cache` would make those defaults hit the shared cache, but it changes run behavior, so it needs an
+  OK of its own.
+- The five loose Cosmos scripts → `/home/oliver/robot/_archive/cosmos_evals_2026-05/` (unchanged; README there).
+  Nothing referenced them except old Claude transcripts. `/home/oliver/robot/_archive/README.md` lists what that
+  folder holds.
 
 **Not proposed:**
 - Renaming `go2/memory_lab/summer_arms/` or anything under `prior_work/src/`: live imports.
