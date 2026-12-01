@@ -181,3 +181,12 @@ Pose only, never motion. Confident poses are untouched (marker_clash and the gat
   AUTO_REC_TOPICS. log_cmd never raises.
 - patrol_tools/body_export/export_body.py: auto bags (zstd per message) -> CSV per topic (go2_states, odom, imu,
   joint_states) + events.jsonl. 18 Nov exported to ~/oliver/go2_recordings/exports/body_1118 (data, not in git).
+
+## 2026-11-30 17:50 — dog microphone on /go2/audio (Oliver approved, built while the dog was off)
+- navigation/patch_driver_audio.sh swaps the driver's webrtc/go2_connection.py for driver_patches/go2_connection_audio.py
+  (only over the stock file, sha checked; --undo restores). Adds a recvonly audio transceiver and sends aud on after
+  validation; the track is always drained; publishes go2_interfaces/AudioData on /go2/audio: time_frame = unix ns of
+  the first sample, data = 48 kHz mono s16le PCM, 0.1 s per message (~345 MB/h). Audio errors stop audio only.
+  Kill switch: touch /root/go2_audio_off in go2_test, restart the driver.
+- Console: /go2/audio added to AUTO_REC_TOPICS (commit 2351d96f14). Offline test (fake 20 ms stereo frames, SDP offer):
+  ok. Not yet seen live: first check on the next power-on.
