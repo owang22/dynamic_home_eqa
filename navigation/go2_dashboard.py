@@ -133,7 +133,8 @@ AUTO_REC_JPEG_Q = 80       # camera saved as full-size JPEG (~80 KB/frame) inste
 # frame with zstd, colour JPEG ~46 KB: about +7.6 GB/hour (~9 GB/hour at its 10 Hz max) on top of the Go2's ~4.
 CMD_LOG_TOPIC = "/go2/cmd_log"   # std_msgs/String JSON, one per command the console sends or refuses (cheetah 11-26)
 AUTO_REC_TOPICS = (["/camera/image_raw/compressed", "/camera/camera_info", "/point_cloud2", CMD_LOG_TOPIC]
-                   + REC_TOPICS["pose"] + REC_TOPICS["l515"])
+                   + REC_TOPICS["pose"] + REC_TOPICS["l515"]
+                   + ["/go2/audio"])   # 11-30: dog mic, 48 kHz mono s16 (patch_driver_audio.sh), Oliver OK
 # zstd per message shrinks lidar clouds ~5x. rosbag2's compression queue defaults to 1 and then drops messages
 # (most clouds were lost in a replay test), so give it room and two threads.
 AUTO_REC_ARGS = ["--compression-mode", "message", "--compression-format", "zstd",
