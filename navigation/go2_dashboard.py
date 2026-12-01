@@ -89,7 +89,7 @@ DOG_ST = {"state": None, "since": 0.0, "active_t": 0.0}
 DOG_OFF_S = 10.0          # odom older than this: the dog is off (same rule as go2_watchdog.py)
 DOG_IDLE_S = 30.0         # no motion, posture change or command for this long: idle
 MOTION_AGENT_CALLS = ("claim", "move", "turn", "look_around", "go_to", "look", "posture", "relocalize", "patrol/start", "view",
-                      "arc")   # arc: dry runs are refused while deploying too (simpler)
+                      "arc", "back_out")   # arc: dry runs are refused while deploying too (simpler)
 AG = None                  # agent tools and who has control (go2_agent.py)
 MAPPER = None              # lab map built from the lidar clouds (go2_mapper.py)
 EXAMPLES = None            # objects labelled by example from camera frames (go2_examples.py)
@@ -98,7 +98,7 @@ MARKERS = None             # printed ArUco markers in view (go2_markers.py)
 MARKER_TABLE = None        # where they are on the map (go2_marker_table.py): re-anchors the pose
 TRAIL = None               # camera frames along the way, with map poses (go2_trail.py)
 AGENT_CALLS = ("claim", "release", "stop", "say", "status", "move", "turn", "photo", "look_around", "go_to", "look",
-               "posture", "relocalize", "patrol/start", "patrol/stop", "view", "arc", "margins")
+               "posture", "relocalize", "patrol/start", "patrol/stop", "view", "arc", "margins", "back_out")
 PATROLS = None             # patrol envelope, monitor and patrol files (go2_patrol.Patrols)
 PRIOR_DIR = os.path.join("/maps", f"{os.environ.get('MAP_NAME', 'lab')}_prior")   # Oliver's driving prior (11-21)
 
@@ -876,6 +876,12 @@ class Collector(Node):
             latest["odom"] = {"pos": [r(p.x), r(p.y), r(p.z)], "yaw": r(yaw),
                               "vel": [r(v) for v in vel], "frame": m.header.frame_id}
             self.stamp("odom")
+            od = latest["odom"]
+        if AG is not None:            # 12-01: the dog's own trail, for back_out and reversing the way it came
+            try:
+                AG.note_odom(od)
+            except Exception as e:
+                print(f"[odom] note_odom failed: {type(e).__name__}: {e}", flush=True)
 
     def odom_vel(self, t, x, y, yaw):
         """Body-frame (vx, vy, wz) from successive odometry poses. The Go2 driver leaves the twist in

@@ -93,6 +93,21 @@ STEER_GAIN, STEER_MAX = 1.5, 0.8           # go_to: turn rate (rad/s) per rad of
 TURN_IN_PLACE = math.radians(45)           # go_to: heading error above this: stop and turn in place
 MAX_REPLANS = 3                            # go_to: plan around new obstacles this many times
 TRAIL_S, TRAIL_JUMP_M = 300.0, 0.3           # go_to: remember where the dog walked this long; forget it after a line-up jump
+# 12-01 (Oliver: "if the dog drove INTO a space, it should be able to reverse back OUT of it"): an odom-frame trail of
+# where the body centre has been. The lane the body just occupied is known clear (of everything that has not moved
+# since), so a reverse along it skips the saved-map raycast (stale map) and only looks for NEW live cells in the lane.
+OTRAIL_KEEP_M, OTRAIL_KEEP_S = 4.0, 600.0    # keep this much path, and nothing older than this
+OTRAIL_STEP_M, OTRAIL_STEP_DEG = 0.03, 3.0   # a new trail point once the dog moved / turned this much
+OTRAIL_JUMP_M = 0.5                          # odom jumped this much in one step (driver restart): forget the trail
+TRAIL_LAT_M = 0.10                           # a reverse path counts as "on the trail" within this of it
+TRAIL_YAW_DEG = 30.0                         # ... and with the dog's heading within this of the trail's
+TRAIL_NEW_M = 0.03                           # a live cell this close to the body's width along the trail is new: stop
+BACK_OUT_DEFAULT_M = 0.5                     # back_out: default length
+BACK_OUT_LOOK_M, BACK_OUT_GAIN, BACK_OUT_WMAX = 0.30, 1.2, 0.5   # pure pursuit in reverse: lookahead, rad/s per rad, cap
+LEG_ALIGN = math.radians(15)                 # go_to: face a new leg first if it is off by more than this (12-01: the
+                                             # straight-ahead box blocked legs that pointed somewhere clear)
+TURN_CHUNK_DEG = 90.0                        # go_to: a refused big turn is retried in steps of at most this
+RECOVER_FRONT_M, RECOVER_BACK_M, MAX_BACKOUTS = 0.30, 0.40, 2   # go_to: nose this close and blocked -> back_out once/twice
 SQUEEZE_STOP_M = 1.0                       # go_to on a squeeze route: stop this far before the narrow part, look, re-plan
 # arc (AUT ask 2026-11-21 18:50, item 2): constant-curvature motion (v, w). The body's rectangle, swept along the rest of
 # the arc, is checked against the live lidar cells before the start and on every control tick.
@@ -140,7 +155,7 @@ def stop_reason(call, out):
     The console adds bad_arguments (HTTP 400) and refused (409: a person or another agent has control)."""
     res, why = out.get("result"), str(out.get("reason") or "")
     if res == "done":
-        return "arrived" if call in ("move", "turn", "go_to", "arc") else "done"
+        return "arrived" if call in ("move", "turn", "go_to", "arc", "back_out") else "done"
     if res == "blocked":
         return "obstacle" if "obstacle" in why or "something not on the map" in why else "stuck"
     if res in ("no_route", "timeout", "refused"):
@@ -155,6 +170,26 @@ def stop_reason(call, out):
 
 def wrap(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def poly_dist(P, Q):
+    """For points Q (N x 2): distance to the polyline P (M x 2, M >= 2) and the path length along P to the nearest
+    point (both arrays of N)."""
+    P, Q = np.asarray(P, dtype=np.float64), np.asarray(Q, dtype=np.float64)
+    if len(P) < 2:
+        d = np.hypot(Q[:, 0] - P[0, 0], Q[:, 1] - P[0, 1])
+        return d, np.zeros(len(Q))
+    a, b = P[:-1], P[1:]
+    ab = b - a
+    L = np.hypot(ab[:, 0], ab[:, 1])
+    cum = np.r_[0.0, np.cumsum(L)][:-1]
+    ap = Q[:, None, :] - a[None, :, :]
+    t = np.clip((ap * ab[None]).sum(-1) / np.maximum(L ** 2, 1e-12)[None], 0.0, 1.0)
+    proj = a[None] + t[..., None] * ab[None]
+    d = np.hypot(Q[:, None, 0] - proj[..., 0], Q[:, None, 1] - proj[..., 1])
+    j = d.argmin(1)
+    i = np.arange(len(Q))
+    return d[i, j], cum[j] + t[i, j] * L[j]
 
 
 def arc_poses(v, w, length, n):
@@ -211,6 +246,8 @@ class Agents:
         self._live_lock = threading.Lock()
         self._trail = deque()          # (t, x, y) map poses the dog walked, for the planner's set_trail
         self._trail_T = None
+        self._otrail = deque()         # (t, x, y, yaw) odom poses of the body centre, for back_out / trail reverse (12-01)
+        self._otrail_lock = threading.Lock()
         self._stop_if_lost = False     # set while a go_to runs (GO_TO_STOP_WHEN_LOST)
         # Speed caps for the tool that is running, or None (go2_patrol: patrol-scoped, never global). Keys:
         # v (forward m/s), back_v (reverse m/s), turn_v (rad/s), back_m (reverse per move). Set by run() for one call.
@@ -388,27 +425,130 @@ class Agents:
             return "not_standing: the dog is lying down; call posture {\"pose\": \"stand\"} first"
         return None
 
-    def obstacle(self, direction, force=False):
+    def obstacle(self, direction, force=False, skip_map=False, half=None):
         """Nearest obstacle distance in a box ahead (direction=+1) or behind (-1), from the lidar grid.
         Ahead: None while the dog's own obstacle avoidance is on (it slows and stops the dog itself, and
         a stall then counts as blocked). Behind: always checked, also against the saved map, because
-        the dog's avoidance is poor when backing up."""
-        if direction < 0:
+        the dog's avoidance is poor when backing up; skip_map (12-01): not the saved map, when the reverse runs
+        along the dog's own trail (the map is stale there; the body was just in that lane). half: the box's half
+        width instead of FRONT_CLEAR / REAR_CLEAR's.
+        12-01: the same cells as the arc check, the turn sweep and surround (_live_obstacle_pts: the BUMP_H band +
+        cells topped at ARC_TALL_MIN or higher + under_obs). Before, only the band counted, so desk pedestals and
+        drawers under a desk top, cabinets and walls (each cell keeps only its top) were not "ahead": go_to drove
+        the dog's nose to 0.02-0.07 m from desks and cabinets on 12-01 while surround saw them."""
+        if direction < 0 and not skip_map:
             hit = self._map_behind()
             if hit is not None:
                 return hit
-        elif self.node.avoid and not force:
+        elif direction > 0 and self.node.avoid and not force:
             return None
         odom, _, _, cloud, _, ages = self.snap()
-        if not cloud or not cloud["obs"] or ages.get("cloud", 99) > 3.0 or cloud["frame"] == "base_link":
+        if not cloud or not (cloud.get("obs") or cloud.get("under_obs")) or ages.get("cloud", 99) > 3.0 \
+                or cloud["frame"] == "base_link":
             return None
-        pts = np.asarray(cloud["obs"], dtype=np.float64)
+        pts = self._live_obstacle_pts(cloud)
+        if not len(pts):
+            return None
         dx, dy = pts[:, 0] - odom["pos"][0], pts[:, 1] - odom["pos"][1]
         c, s = math.cos(odom["yaw"]), math.sin(odom["yaw"])
         fx, fy = (c * dx + s * dy) * direction, -s * dx + c * dy
-        x0, x1, half = FRONT_CLEAR if direction > 0 else REAR_CLEAR
-        hit = (fx > x0) & (fx < x1) & (np.abs(fy) < half) & (pts[:, 2] > BUMP_H[0]) & (pts[:, 2] < BUMP_H[1])
+        x0, x1, hw = FRONT_CLEAR if direction > 0 else REAR_CLEAR
+        hw = hw if half is None else half
+        hit = (fx > x0) & (fx < x1) & (np.abs(fy) < hw)
         return float(fx[hit].min()) if hit.any() else None
+
+    # ---------- the dog's own trail (12-01) ----------
+    def note_odom(self, odom):
+        """Called by the console for every odometry message: keep the body centre's recent path (odom frame)."""
+        if not odom:
+            return
+        x, y, yaw = float(odom["pos"][0]), float(odom["pos"][1]), float(odom["yaw"])
+        now = time.time()
+        with self._otrail_lock:
+            tr = self._otrail
+            if tr:
+                _, lx, ly, lyaw = tr[-1]
+                d = math.hypot(x - lx, y - ly)
+                if d > OTRAIL_JUMP_M:
+                    tr.clear()
+                elif d < OTRAIL_STEP_M and abs(wrap(yaw - lyaw)) < math.radians(OTRAIL_STEP_DEG):
+                    return
+                elif d >= OTRAIL_STEP_M and (x - lx) * math.cos(yaw) + (y - ly) * math.sin(yaw) < 0:
+                    # backing up over the trail uses it up: drop the points now in front of the body centre, so the
+                    # trail always ends where the dog is and leads back the way it first came
+                    c, s_ = math.cos(yaw), math.sin(yaw)
+                    while len(tr) > 1 and (tr[-1][1] - x) * c + (tr[-1][2] - y) * s_ > 0:
+                        tr.pop()
+            tr.append((now, x, y, yaw))
+            while tr and now - tr[0][0] > OTRAIL_KEEP_S:
+                tr.popleft()
+            # keep at most OTRAIL_KEEP_M of path
+            tot = 0.0
+            for i in range(len(tr) - 1, 0, -1):
+                tot += math.hypot(tr[i][1] - tr[i - 1][1], tr[i][2] - tr[i - 1][2])
+                if tot > OTRAIL_KEEP_M:
+                    for _ in range(i - 1):
+                        tr.popleft()
+                    break
+
+    def trail_back(self, m, odom=None):
+        """The way the dog came, from where it is now: {"pts": [[x, y], ...] (odom, starting at the dog), "length_m",
+        "trail_yaw": the heading it walked with at the start (rad), "yaw_off_deg"}; or {"error"}. Only the part of the
+        trail the dog's centre is on (within TRAIL_LAT_M) counts."""
+        odom = odom or self.snap()[0]
+        if odom is None:
+            return {"error": "stale_sensors"}
+        with self._otrail_lock:
+            tr = list(self._otrail)
+        if len(tr) < 2:
+            return {"error": "no_trail: the dog has not walked anywhere the console remembers (a console restart "
+                             "or a driver restart clears it)"}
+        x, y, yaw = odom["pos"][0], odom["pos"][1], odom["yaw"]
+        # the newest trail point the dog is on (turning in place adds points at the same spot)
+        k = None
+        for i in range(len(tr) - 1, -1, -1):
+            if math.hypot(tr[i][1] - x, tr[i][2] - y) <= TRAIL_LAT_M:
+                k = i
+                break
+        if k is None:
+            return {"error": "off_trail: the dog is not on the way it came (it was carried, or the trail is older than "
+                             f"{OTRAIL_KEEP_S:.0f} s / longer than {OTRAIL_KEEP_M} m)"}
+        pts, tot, wy = [[x, y]], 0.0, None
+        for i in range(k, -1, -1):
+            px, py = tr[i][1], tr[i][2]
+            seg = math.hypot(px - pts[-1][0], py - pts[-1][1])
+            if seg < 0.02:
+                continue
+            if wy is None and tot + seg >= 0.08:     # the direction it walked in, just behind where it is
+                wy = math.atan2(y - py, x - px)
+            if tot + seg >= m:
+                f = (m - tot) / seg
+                pts.append([pts[-1][0] + (px - pts[-1][0]) * f, pts[-1][1] + (py - pts[-1][1]) * f])
+                tot = m
+                break
+            pts.append([px, py])
+            tot += seg
+        if tot < 0.05:
+            return {"error": "no_trail: the dog has only turned in place here; there is no path behind it it walked"}
+        if wy is None:
+            wy = math.atan2(y - pts[-1][1], x - pts[-1][0])
+        return {"pts": pts, "length_m": round(tot, 3), "trail_yaw": wy,
+                "yaw_off_deg": round(math.degrees(wrap(yaw - wy)), 1)}
+
+    def trail_covers(self, length, odom=None):
+        """True if backing straight up by `length` (m) keeps the body centre on the dog's own trail (within
+        TRAIL_LAT_M) with the heading within TRAIL_YAW_DEG of the trail's: then that lane was just walked."""
+        odom = odom or self.snap()[0]
+        tb = self.trail_back(length + 0.05, odom)
+        if "error" in tb or tb["length_m"] < length or abs(tb["yaw_off_deg"]) > TRAIL_YAW_DEG:
+            return False
+        P = np.asarray(tb["pts"], dtype=np.float64)
+        c, s = math.cos(odom["yaw"]), math.sin(odom["yaw"])
+        for d in np.arange(0.0, length + 1e-6, 0.05):
+            q = np.array([odom["pos"][0] - c * d, odom["pos"][1] - s * d])
+            if poly_dist(P, q[None, :])[0][0] > TRAIL_LAT_M:
+                return False
+        return True
 
     def surround(self, bins=36, max_m=3.0):
         """Read-only view around the body (AUT ask 18:50): nearest live obstacle cell in the BUMP_H band per
@@ -423,7 +563,7 @@ class Agents:
                "band_m": list(BUMP_H), "tall_min_m": ARC_TALL_MIN, "bin_deg": 360.0 / bins, "bins": None, "margins": None,
                "rule": "bins: bearing of the bin centre, + = left, 0 = ahead; distance from the body centre (base_link). "
                        "margins: free distance beyond each side of a 0.70 x 0.31 m body, within the body's width/length"}
-        if not cloud or not cloud.get("obs") or odom is None or cloud.get("frame") == "base_link":
+        if not cloud or not (cloud.get("obs") or cloud.get("under_obs")) or odom is None or cloud.get("frame") == "base_link":
             out["note"] = "no live lidar cells (lying down pauses the lidar)"
             return out
         pts = self._live_obstacle_pts(cloud)     # the same cells as the arc check and the turn sweep
@@ -585,7 +725,8 @@ class Agents:
         if margin is None:
             margin = self.margins()["turn_margin_m"]
         odom, _, _, cloud, _, ages = self.snap()
-        if not cloud or not cloud.get("obs") or ages.get("cloud", 99) > 3.0 or cloud.get("frame") == "base_link":
+        if (not cloud or not (cloud.get("obs") or cloud.get("under_obs")) or ages.get("cloud", 99) > 3.0
+                or cloud.get("frame") == "base_link"):
             return None
         pts = self._live_obstacle_pts(cloud)     # walls and tall furniture count too (were missed before 11-21)
         if not len(pts):
@@ -741,14 +882,19 @@ class Agents:
         x0, y0, yaw0 = odom0["pos"][0], odom0["pos"][1], odom0["yaw"]
         hist, done = deque(), 0.0
         shuffles, t_start = SHUFFLES, time.monotonic()
+        # 12-01: backing up the way it came: the saved map is not asked (stale there), the live box is narrowed to the
+        # body's width + TRAIL_NEW_M (cells beside the lane were there when the body walked past them)
+        on_trail = sign < 0 and self.trail_covers(abs(m) + BACK_SPEED * ARC_COAST_S, odom0)
+        tr = {"on_trail": True} if on_trail else {}
         while True:
             self.tick(deadline)
             odom = self.snap()[0]
             done = ((odom["pos"][0] - x0) * math.cos(yaw0) + (odom["pos"][1] - y0) * math.sin(yaw0)) * sign
             left = abs(m) - done
             if left <= 0.03:
-                return {"result": "done", "moved_m": round(done * sign, 3)}
-            ob = self.obstacle(sign, force=True)   # front box even with the dog's avoidance on: it missed a chair
+                return {"result": "done", "moved_m": round(done * sign, 3), **tr}
+            ob = (self.obstacle(sign, force=True, skip_map=True, half=BODY_HW + TRAIL_NEW_M) if on_trail
+                  else self.obstacle(sign, force=True))   # front box even with the dog's avoidance on: it missed a chair
                                                    # on 11-21 (p_20261121_182815), so agents don't rely on it alone
             # AUT ask 1600 (Oliver-approved): only what the rest of this move reaches counts: the body end + the
             # distance still to go + the coast + the arc margin (the box itself still reaches 0.90 m ahead / 0.75 behind)
@@ -760,8 +906,9 @@ class Agents:
             if ob is not None and ob < need:
                 return {"result": "blocked", "side": "front" if sign > 0 else "back",
                         "reason": f"obstacle {ob:.2f} m from the robot centre (this move needs {need:.2f} m: body "
-                                  f"{BODY_HL} + {max(left, 0):.2f} to go + coast + margin {mg:.2f})",
-                        "moved_m": round(done * sign, 3), "obstacle_m": round(ob, 3), "need_m": round(need, 3)}
+                                  f"{BODY_HL} + {max(left, 0):.2f} to go + coast + margin {mg:.2f})"
+                                  + ("" if sign > 0 or on_trail else "; back_out retraces the way the dog came instead"),
+                        "moved_m": round(done * sign, 3), "obstacle_m": round(ob, 3), "need_m": round(need, 3), **tr}
             now = time.monotonic()
             hist.append((now, done))
             while hist and now - hist[0][0] > STALL_S:
@@ -784,6 +931,100 @@ class Agents:
             self._mv(v, 0.0, 0.0)
             self.last_motion = time.monotonic()
             time.sleep(0.1)
+
+    def _back_out(self, m, timeout_s):
+        """Reverse along the dog's own trail (the way it came) by up to m metres at BACK_SPEED, steering to stay on it
+        (pure pursuit in reverse). The lane the body just walked is known clear, so the saved map is not asked; it
+        stops if a live obstacle cell (the arc check's cells) shows up within the body's width + TRAIL_NEW_M of the
+        rest of the trail (something moved in), and on no progress like move."""
+        back_m = min(MAX_BACK_M, self.caps["back_m"]) if self.caps else MAX_BACK_M
+        if back_m < 0.05:
+            return {"result": "refused", "reason": "reverse_budget: no reverse left in this patrol", "moved_m": 0.0,
+                    "why": {"code": "reverse_budget"}}
+        m = max(0.05, min(back_m, abs(float(m))))
+        deadline = time.monotonic() + timeout_s
+        odom0 = self.snap()[0]
+        if odom0 is None:
+            raise RuntimeError("stale_sensors")
+        tb = self.trail_back(m, odom0)
+        if "error" in tb:
+            code = tb["error"].split(":")[0]
+            return {"result": "refused", "moved_m": 0.0, "reason": f"{tb['error']}. Use move with m < 0 (checks the "
+                    "rear box and the saved map) or turn toward open floor", "why": {"code": code, "detail": tb["error"]}}
+        if abs(tb["yaw_off_deg"]) > TRAIL_YAW_DEG:
+            fix = round(-tb["yaw_off_deg"])
+            return {"result": "refused", "moved_m": 0.0, "trail_m": tb["length_m"],
+                    "reason": f"trail_heading: the dog faces {tb['yaw_off_deg']:+.0f} deg off the way it came, so backing "
+                              f"out would swing its rear across floor it never walked. turn {fix} first, then back_out",
+                    "why": {"code": "trail_heading", "yaw_off_deg": tb["yaw_off_deg"], "turn_deg": fix}}
+        P = np.asarray(tb["pts"], dtype=np.float64)
+        total = tb["length_m"]
+        last_dir = P[-1] - P[-2]
+        last_dir = last_dir / (np.hypot(*last_dir) or 1.0)
+        P_ext = np.vstack([P, P[-1] + last_dir * (BODY_HL + BACK_SPEED * ARC_COAST_S)])   # the rear end goes this far past
+        hist, t_start, along = deque(), time.monotonic(), 0.0
+        info = {"trail_m": round(total, 3), "asked_m": round(m, 3)}
+        while True:
+            self.tick(deadline)
+            odom, _, _, cloud, _, ages = self.snap()
+            q = np.array([[odom["pos"][0], odom["pos"][1]]])
+            dq, aq = poly_dist(P, q)
+            along = float(aq[0])
+            if along >= total - 0.03:
+                return {"result": "done", "moved_m": round(-along, 3), "off_trail_m": round(float(dq[0]), 3), **info}
+            if not cloud or ages.get("cloud", 99) > ARC_CLOUD_MAX_S or cloud.get("frame") == "base_link":
+                raise RuntimeError("stale_sensors: no fresh live lidar for back_out (lying down pauses it)")
+            pts = self._live_obstacle_pts(cloud)
+            if len(pts):
+                c, s_ = math.cos(odom["yaw"]), math.sin(odom["yaw"])
+                dx, dy = pts[:, 0] - odom["pos"][0], pts[:, 1] - odom["pos"][1]
+                fx, fy = c * dx + s_ * dy, -s_ * dx + c * dy
+                near = (np.hypot(dx, dy) < total - along + BODY_HL + 0.5) & ~((np.abs(fx) < 0.30) & (np.abs(fy) < 0.12))
+                if near.any():
+                    d, a = poly_dist(P_ext, pts[near])
+                    bad = (d < BODY_HW + TRAIL_NEW_M) & (a > along + 0.05)
+                    if bad.any():
+                        k = int(np.argmin(np.where(bad, a, np.inf)))
+                        return {"result": "blocked", "side": "back", "moved_m": round(-along, 3),
+                                "reason": f"obstacle on the way back: something new {a[k] - along:.2f} m further along "
+                                          f"the trail, {d[k]:.2f} m from its centre line (body half width {BODY_HW} + "
+                                          f"{TRAIL_NEW_M})", "obstacle_m": round(float(a[k] - along), 3), **info}
+            now = time.monotonic()
+            hist.append((now, along))
+            while hist and now - hist[0][0] > STALL_S:
+                hist.popleft()
+            if now - t_start > STALL_S + 0.5 and hist and along - hist[0][1] < STALL_M:
+                return {"result": "blocked", "side": "back", "moved_m": round(-along, 3), "stall": self.stall_info(),
+                        "reason": "not making progress (avoidance stopped it, or something is in the way)", **info}
+            # pure pursuit in reverse: aim the rear at a point BACK_OUT_LOOK_M further along the trail
+            tgt_a = min(total, along + BACK_OUT_LOOK_M)
+            cum = np.r_[0.0, np.cumsum(np.hypot(*np.diff(P, axis=0).T))]
+            j = int(min(len(P) - 2, max(0, np.searchsorted(cum, tgt_a) - 1)))
+            f = 0.0 if cum[j + 1] == cum[j] else (tgt_a - cum[j]) / (cum[j + 1] - cum[j])
+            tx, ty = P[j] + (P[j + 1] - P[j]) * f
+            err = wrap(math.atan2(ty - odom["pos"][1], tx - odom["pos"][0]) - (odom["yaw"] + math.pi))
+            w = max(-BACK_OUT_WMAX, min(BACK_OUT_WMAX, BACK_OUT_GAIN * err))
+            self._mv(-BACK_SPEED, 0.0, w)
+            self.last_motion = time.monotonic()
+            time.sleep(0.1)
+
+    def _turn_chunked(self, deg, timeout_s, replant=True):
+        """_turn, and if a big turn is refused by the sweep check, the rest in steps of at most TURN_CHUNK_DEG (each
+        step's sweep is checked again on a fresh cloud). The sweep check itself is unchanged."""
+        r = self._turn(deg, timeout_s, replant=replant)
+        if r["result"] == "done" or abs(deg) <= TURN_CHUNK_DEG or (r.get("why") or {}).get("code") != "turn_blocked":
+            return r
+        deadline = time.monotonic() + timeout_s
+        left = deg - r.get("turned_deg", 0.0)
+        steps = []
+        while abs(left) > 5:
+            step = max(-TURN_CHUNK_DEG, min(TURN_CHUNK_DEG, left))
+            rr = self._turn(step, max(1.0, deadline - time.monotonic()), replant=replant)
+            steps.append(rr.get("turned_deg", 0.0))
+            left -= rr.get("turned_deg", 0.0)
+            if rr["result"] != "done":
+                return dict(rr, chunked=steps)
+        return {"result": "done", "turned_deg": round(deg - left, 1), "chunked": steps}
 
     def _side_gap(self, sign):
         """Free distance (m) beyond the body's left (sign +1) or right (-1) side to the nearest live obstacle cell within
@@ -1371,6 +1612,9 @@ class Agents:
             return self.run(client, call, args, fn, caps=caps)
         if call == "turn":
             return self.run(client, call, args, lambda: self._turn(args["deg"], timeout_s), caps=caps)
+        if call == "back_out":     # 12-01: reverse along the way the dog came
+            mm = float(args.get("m", BACK_OUT_DEFAULT_M))
+            return self.run(client, call, args, lambda: self._back_out(mm, timeout_s), caps=caps)
         if call == "photo":
             return self.run(client, call, args, lambda: {"result": "done", "photo": with_b64(self._photo(client))}, caps=caps)
         if call == "look_around":
@@ -1586,12 +1830,14 @@ class Agents:
             raise RuntimeError("no planner")
         deadline = time.monotonic() + timeout_s
         moved, replans, first_plan, squeezes = 0.0, 0, None, 0
+        backouts, backed = 0, 0.0          # 12-01: back_out recoveries (nose in, or a turn refused) and their metres
         fallback = None                    # the planner's fallback tier, if any plan of this drive needed one
 
         pose_suspect = None                # the planner's pose-shift guard, if it was on for any plan of this drive
 
         def fb(out):
             out = dict(out, fallback=fallback) if fallback else out
+            out = dict(out, backed_out_m=round(backed, 2), backouts=backouts) if backouts else out
             return dict(out, pose_suspect=pose_suspect) if pose_suspect else out
         while True:
             mp = self.map_pose_now()
@@ -1627,6 +1873,22 @@ class Agents:
             moved += r.pop("moved_m", 0.0)
             if r["result"] == "done":
                 continue
+            if r["result"] == "blocked" and backouts < MAX_BACKOUTS:
+                # 12-01: nose up against something, or a turn refused next to it: back out the way it came, then
+                # re-plan (around the obstacle, if blocking said where), instead of giving up where it got stuck
+                front = (self.surround().get("margins") or {}).get("front")
+                turnb = (r.get("why") or {}).get("code") == "turn_blocked"
+                if turnb or (front is not None and front < RECOVER_FRONT_M):
+                    rb = self._back_out(RECOVER_BACK_M, max(1.0, min(15.0, deadline - time.monotonic())))
+                    if rb["result"] == "done" and rb.get("moved_m", 0.0) < -0.1:
+                        backouts += 1
+                        backed += -rb["moved_m"]
+                        if r.get("at") and replans < MAX_REPLANS:
+                            replans += 1
+                            self.planner.block(*r["at"], r=0.15)
+                        self._settle(0.5)
+                        continue
+                    r = dict(r, back_out={k: rb.get(k) for k in ("result", "reason", "moved_m")})
             if r["result"] == "blocked" and r.get("at") and replans < MAX_REPLANS:
                 replans += 1
                 self.planner.block(*r["at"], r=0.15)
@@ -1659,6 +1921,7 @@ class Agents:
             hist = deque()
             lx, ly = wx - ax, wy - ay
             leg = math.hypot(lx, ly) or 1e-6
+            aligned = False           # 12-01: face each new leg (> LEG_ALIGN off) before looking straight ahead
             while True:
                 self.tick(deadline)
                 mp = self.map_pose_now()
@@ -1672,18 +1935,23 @@ class Agents:
                 k = min(leg, max(0.0, along) + LOOKAHEAD_M) / leg
                 px, py = ax + lx * k, ay + ly * k
                 err = wrap(math.atan2(py - mp["y"], px - mp["x"]) - mp["yaw"])
-                if abs(err) > TURN_IN_PLACE:
+                if abs(err) > TURN_IN_PLACE or (not aligned and abs(err) > LEG_ALIGN):
+                    aligned = True
                     self.node.moving = False
                     self.node.stop()
                     self._settle(0.3)
-                    r = self._turn(math.degrees(err), max(1.0, deadline - time.monotonic()), replant=False)   # walking re-plants
+                    r = self._turn_chunked(math.degrees(err), max(1.0, deadline - time.monotonic()), replant=False)   # walking re-plants
                     if r["result"] != "done":
                         return dict(r, moved_m=moved)
                     hist.clear()
                     prev = self.map_pose_now()
                     continue
+                aligned = True
                 ob = self.obstacle(1)
-                if ob is not None:
+                # 12-01: like move (AUT ask 1600): only what the rest of this leg reaches counts (body end + distance
+                # to the corner + coast + arc margin), capped by the box; at a corner the dog turns (sweep-checked)
+                need = min(FRONT_CLEAR[1], BODY_HL + dist + MOVE_SPEED * ARC_COAST_S + self.margins()["arc_margin_m"])
+                if ob is not None and ob < need:
                     self.node.moving = False
                     self.node.stop()
                     return {"result": "blocked", "side": "front", "moved_m": moved,

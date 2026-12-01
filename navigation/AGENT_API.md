@@ -105,6 +105,26 @@ does one re-plant step (a short step forward and back) and retries before it giv
 Returns `moved_m`, plus `side` (front/back) when blocked. It does **not** check `loc.lost`. Typical time is
 about 1 s + m/0.5 s.
 
+The boxes ahead and behind count the same lidar cells as `arc`, the turn sweep and `surround` (since 12-01): the
+0.18–0.60 m band, cells topped 1.0 m or higher (walls, cabinets, people) and anything at bump height under a desk
+or table top (pedestals, drawers, chair seats). Before, only the band counted, so desks and cabinets were missed.
+Backing up **the way the dog came** (its own trail, see `back_out`) does not ask the saved map, and the live box
+behind narrows to the body's width + 3 cm; the reply then has `on_trail: true`.
+
+### back_out `{m?}`
+
+Reverses along the dog's own trail, the way it walked in, by `m` metres (default 0.5, at most 1 m, and at most
+the patrol's reverse left). 0.2 m/s, steering to stay on the trail. The lane the body just walked is known clear,
+so the saved map is not asked; it stops `obstacle` if a live cell shows up within the body's width + 3 cm of the
+rest of the trail (something moved in), and `stuck` on no progress. Use it when the nose is up against something,
+or a turn is refused next to it. Returns `moved_m` (negative), `trail_m` (how much trail there was), `asked_m`.
+Refused (no motion) with `why.code`:
+- `no_trail` / `off_trail`: there is no remembered path behind the dog (the console or driver restarted, it only
+  turned in place, it was carried, or the path is older than 600 s / longer than 4 m). Use `move` with `m < 0`.
+- `trail_heading`: the dog faces more than 30° off the way it came (backing would swing its rear across floor
+  it never walked); `why.turn_deg` is the turn that lines it up again.
+- `reverse_budget`: in a patrol, its reverse metres are used up.
+
 ### turn `{deg}`
 
 Turns in place, + = left, clamped to ±360°. It turns at 0.6 rad/s with a small forward/back rock (so no foot
@@ -155,6 +175,13 @@ place's own `yaw_deg` when it has no target). It is close enough within 0.20 m.
   beyond the 3 m live range. So routes avoid passing under desks unless every other way is much longer.
   Desk tops are a cost, not a block: blocking them closed every route to marker B on 10-23.
 - It re-plans up to 3 times around obstacles that aren't on the map. Each blocking spot is avoided for 120 s.
+- (12-01) At the start of each leg it turns to face the leg first if it is more than 15° off, before looking
+  straight ahead (the straight-ahead box used to block legs that pointed somewhere clear). A turn the sweep check
+  refuses is retried in steps of at most 90°, each checked again. The box ahead only counts what the rest of the
+  leg reaches (body + distance to the corner + coast + arc margin, at most 0.9 m), as `move` does.
+- (12-01) When blocked with the nose under 0.30 m from something, or by a refused turn, it backs out 0.4 m along
+  the way it came (`back_out`) and re-plans, at most twice per call; the reply then has `backouts` and
+  `backed_out_m` (counted against a patrol's reverse).
 - It stops with `lost` when `loc.lost` comes on, including when it is already on as the drive starts.
 - Returns `moved_m` and `replans`; when `done`, also `route_m` and the place's `target`; `fallback` when any
   plan of the drive needed a fallback tier; `pose_suspect {dx, dy, dyaw_deg, strength, text, marker}` when the

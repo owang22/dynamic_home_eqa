@@ -190,3 +190,24 @@ Pose only, never motion. Confident poses are untouched (marker_clash and the gat
   Kill switch: touch /root/go2_audio_off in go2_test, restart the driver.
 - Console: /go2/audio added to AUTO_REC_TOPICS (commit 2351d96f14). Offline test (fake 20 ms stereo frames, SDP offer):
   ok. Not yet seen live: first check on the next power-on.
+
+## 2026-12-01 14:30 — getting out of tight spots: wider ahead box, face the leg first, back_out (Oliver approved)
+On 12-01 a 4-marker tour got stuck ~10 times: go_to drove the nose to 0.02-0.07 m from desks/cabinets/chairs, then
+turns and reverses were refused. Changes (navigation/go2_agent.py):
+- obstacle(): the ahead/behind boxes count the same cells as arc / turn sweep / surround (_live_obstacle_pts: BUMP_H
+  band + cells topped >= 1.0 m + under_obs). Before, only the band: desk pedestals and drawers under a top, cabinets
+  and walls (cells keep only their top) were never "ahead". Desk tops over open floor still don't count.
+- _follow: faces each new leg first when > 15 deg off (LEG_ALIGN), before the straight-ahead check; big turns the
+  sweep refuses are retried in <= 90 deg steps (_turn_chunked; the sweep check itself is unchanged). The ahead box
+  counts only what the rest of the leg reaches (body + distance to corner + coast + arc margin, <= 0.9 m), as move.
+- Odom trail of the body centre (note_odom from the console's on_odom; 4 m / 600 s; reversing over it consumes it).
+  move m<0 along the trail (trail_covers) skips the saved-map raycast and narrows the live rear box to the body width
+  + 3 cm (reply on_trail: true). New tool back_out {m=0.5, <=1 m}: pure pursuit in reverse along the trail, stops on a
+  new live cell in the lane (body half width + 3 cm), stall like move; refusals no_trail / off_trail /
+  trail_heading (with turn_deg) / reverse_budget.
+- go_to: blocked with front gap < 0.30 m or by a refused turn -> back_out 0.4 m along the trail, block + re-plan,
+  at most twice (backouts, backed_out_m; counted against a patrol's reverse).
+- Wired: AGENT_CALLS / MOTION_AGENT_CALLS, patrol MOTION_CALLS + reverse budget, MCP tool back_out, AGENT_API.md,
+  api_spec.json (entry added by hand: make_api_spec.py already fails on 25 undescribed routes, older than this).
+- Offline test with a simulated dog: navigation/tools/test_trail_backout.py, 23/23 pass (run in go2_test).
+  Not yet tried on the dog.

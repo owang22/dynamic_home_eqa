@@ -246,6 +246,14 @@ def move(metres: float, note: str = "") -> str:
 
 
 @mcp.tool()
+def back_out(metres: float = 0.5, note: str = "") -> str:
+    """Reverse along the way the dog came in (its own trail), up to 1 m. Use when the nose is up against something
+    or a turn is refused: the lane it just walked is known clear, so this works where move(-m) may refuse."""
+    out = call("back_out", timeout=30, m=metres, note=note)
+    return brief(out) + "\n" + pose_text(out)
+
+
+@mcp.tool()
 def turn(degrees: float, note: str = "") -> str:
     """Turn in place: + = left (counter-clockwise), - = right."""
     out = call("turn", timeout=40, deg=degrees, note=note)
