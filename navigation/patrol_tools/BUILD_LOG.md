@@ -219,3 +219,8 @@ turns and reverses were refused. Changes (navigation/go2_agent.py):
   20 s axis, with a triangle at each impulse (x >= 4): amber while moving, red while the dog stood still (speed < 0.05,
   no footsteps to explain it). Rows "sound now" and "last impulse" under the plot.
 - events.jsonl keeps only audio.rms_max / x_max per state line (the bag has the full audio).
+
+## 2026-12-02 13:40 Z690: refusals point at back_out
+gpt-agent got stuck by Joseph's desk (turns blocked by something 0.20 m away, forward blocked, reverse stalled) and
+never tried back_out. The blocked-turn, blocked-forward and stalled-move refusals now end with HINT_BACK_OUT ("if the
+dog drove into this tight spot, back_out reverses it along the way it came; then turn or replan"). Wording only.

@@ -103,6 +103,8 @@ TRAIL_LAT_M = 0.10                           # a reverse path counts as "on the 
 TRAIL_YAW_DEG = 30.0                         # ... and with the dog's heading within this of the trail's
 TRAIL_NEW_M = 0.03                           # a live cell this close to the body's width along the trail is new: stop
 BACK_OUT_DEFAULT_M = 0.5                     # back_out: default length
+HINT_BACK_OUT = ("(if the dog drove into this tight spot, back_out reverses it along the way it came; "
+                 "then turn or replan from the open space)")   # 12-02: gpt-agent got stuck by a desk without trying it
 BACK_OUT_LOOK_M, BACK_OUT_GAIN, BACK_OUT_WMAX = 0.30, 1.2, 0.5   # pure pursuit in reverse: lookahead, rad/s per rad, cap
 LEG_ALIGN = math.radians(15)                 # go_to: face a new leg first if it is off by more than this (12-01: the
                                              # straight-ahead box blocked legs that pointed somewhere clear)
@@ -907,7 +909,7 @@ class Agents:
                 return {"result": "blocked", "side": "front" if sign > 0 else "back",
                         "reason": f"obstacle {ob:.2f} m from the robot centre (this move needs {need:.2f} m: body "
                                   f"{BODY_HL} + {max(left, 0):.2f} to go + coast + margin {mg:.2f})"
-                                  + ("" if sign > 0 or on_trail else "; back_out retraces the way the dog came instead"),
+                                  + ((" " + HINT_BACK_OUT) if sign > 0 else ("" if on_trail else "; back_out retraces the way the dog came instead")),
                         "moved_m": round(done * sign, 3), "obstacle_m": round(ob, 3), "need_m": round(need, 3), **tr}
             now = time.monotonic()
             hist.append((now, done))
@@ -923,7 +925,7 @@ class Agents:
                     t_start = time.monotonic()
                     continue
                 return {"result": "blocked", "side": "front" if sign > 0 else "back",
-                        "reason": "not making progress (avoidance stopped it, or something is in the way)",
+                        "reason": "not making progress (avoidance stopped it, or something is in the way) " + HINT_BACK_OUT,
                         "moved_m": round(done * sign, 3), "stall": self.stall_info()}
             v = max(MIN_SPEED, min(MOVE_SPEED, left * 1.2)) * sign if sign > 0 else -BACK_SPEED
             if v_max is not None:
@@ -1177,7 +1179,7 @@ class Agents:
             if hit is not None:
                 return {"result": "blocked", "reason": f"turn_blocked: something {hit:.2f} m from the dog's centre "
                         f"would be inside the body's sweep over the {math.degrees(togo):.0f} deg still to turn "
-                        f"(turn margin {mg:.2f} m); move clear, turn less, or lower turn_margin_m (margins tool)",
+                        f"(turn margin {mg:.2f} m); move clear, turn less, or lower turn_margin_m (margins tool) " + HINT_BACK_OUT,
                         "turned": turned * sign, "yaw": self.snap()[0]["yaw"], "why": {"code": "turn_blocked",
                         "detail": f"obstacle {hit:.2f} m from centre, sweep over {math.degrees(togo):.0f} deg, "
                                   f"margin {mg:.2f} m", "turn_margin_m": mg, "obstacle_m": round(hit, 3)}}
