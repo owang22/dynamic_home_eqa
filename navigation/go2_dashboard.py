@@ -2869,7 +2869,7 @@ function render(d){const a=d.age||{};
   addAudio(d.audio,sp!=null&&sp<0.05);
   const imp=ahist.filter(a=>a[2]>=IMPX),li=imp[imp.length-1],lvl=ahist.length?ahist.slice(-10).reduce((m,a)=>Math.max(m,a[1]),0):null;
   kv($('imu'),[['roll / pitch / yaw (°)',`${deg(i.rpy[0])} / ${deg(i.rpy[1])} / ${deg(i.rpy[2])}`],
-   ['gyro (rad/s)',i.gyro.map(v=>f(v)).join(' ')],['accel (m/s²)',i.acc.map(v=>f(v)).join(' ')],['IMU temp (°C)',i.temp],
+   ['gyro (rad/s)',i.gyro.map(v=>f(v)).join(' ')],['accel (m/s²)',i.acc.map(v=>f(v)).join(' ')],
    ['sound now',lvl==null?'no mic data':`${(20*Math.log10(Math.max(lvl,1))).toFixed(0)} dB (RMS ${lvl})`],
    ['last impulse',li?`${(audT-li[0]).toFixed(1)} s ago, ${li[2].toFixed(0)}× ${li[3]?'while standing still':'while moving'}`:'none in 20 s']])}
  plotRPY();
@@ -2922,16 +2922,16 @@ function renderDog(d,a){const ds=d.dog_status||{},odom=a.odom,idle=ds.idle_s!=nu
  const l=d.l515||{},w=d.watchdog,wfresh=w&&Date.now()/1000-w.received_t<60;
  $('l515stc').textContent='L515 '+(wfresh&&w.l515_asleep?'asleep':l.online?'online':'offline');
  $('wdst').textContent=wfresh&&w.last_action?'watchdog: '+w.last_action:'';
- renderMotors(d.motors,a.motors)}
+ renderMotors(d.motors,a.motors,d.imu&&d.imu.temp)}
 // Motors: header chip (tap for per-leg max) and a banner when hot. Lie down only on a person's click, never by itself.
 const MOTWARN=60,MOTHOT=70;let MOTLEGS=false;
 const mname=n=>n?n.replace('_',' '):'?';
-function renderMotors(m,age){const c=$('motst'),b=$('motwarn');
+function renderMotors(m,age,imuT){const c=$('motst'),b=$('motwarn');
  if(!m||m.max==null){c.hidden=true;b.hidden=true;return}
  const stale=m.stale||age==null||age>10,wc=m.warn_c||MOTWARN,hc=m.hot_c||MOTHOT,lvl=stale?'stale':m.max>=hc?'hot':m.max>=wc?'warm':'';
  c.hidden=false;c.className='motchip '+lvl;
  const legs=['FL','FR','RL','RR'].map(l=>`${l} ${m.legs&&m.legs[l]!=null?m.legs[l]:'?'}°`).join(' · ');
- c.textContent=stale?'Motors: no data':MOTLEGS?'Motors '+legs:`Motors ${m.max} °C`;c.title=`Hottest: ${mname(m.hottest)} ${m.max} °C · per leg: ${legs}`+(m.err&&m.err.length?` · lost packets: ${m.err.join(', ')}`:'')+(stale?' (no fresh data)':'');
+ c.textContent=stale?'Motors: no data':MOTLEGS?'Motors '+legs:`Motors ${m.max} °C`;c.title=`Hottest: ${mname(m.hottest)} ${m.max} °C · per leg: ${legs}`+(m.err&&m.err.length?` · lost packets: ${m.err.join(', ')}`:'')+(stale?' (no fresh data)':'')+(imuT!=null?` · IMU ${imuT} °C`:'');
  const show=!stale&&(lvl==='warm'||lvl==='hot');b.hidden=!show;b.className='motwarn'+(lvl==='hot'?' hot':'');
  if(show)$('motwarntxt').textContent=`Motors ${lvl==='hot'?'very hot':'hot'} (${mname(m.hottest)} ${m.max} °C): lie the dog down to let it cool`}
 $('motst').addEventListener('click',()=>{MOTLEGS=!MOTLEGS});
