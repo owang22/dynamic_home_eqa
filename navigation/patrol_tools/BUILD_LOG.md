@@ -229,3 +229,10 @@ because only turn_blocked refusals triggered the 12-01 back-out recovery. Now:
 - the turn stall returns why.code "turn_stalled" + stall info and suggests back_out or an arc with dog_avoid: false;
 - go_to treats turn_stalled like turn_blocked: back_out 0.4 m and replan (at most twice);
 - move/strafe stalls name the one-shot dog_avoid: false option (HINT_DOG_AVOID). test_trail_backout.py: all passed.
+
+## 2026-12-02 14:15 Z690: console panels: select several and move them together (Oliver's ask)
+Drag across empty space between/below panels to box-select (outlined); Shift/Ctrl-click a header adds/removes one;
+click empty space or Esc clears. Dragging the header of any selected panel moves the whole group (clamped to the grid);
+resolve() now takes a Set of fixed keys so the group keeps its spots and the rest move down. Headless test: box-select
+2 panels, group move +2 cols +3 rows, no visible overlaps, Shift-click adds a 3rd.
+Also deployed with this: the Orientation (IMU) layout-key fix (43a8168f3f).

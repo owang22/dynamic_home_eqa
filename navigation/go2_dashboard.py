@@ -2549,10 +2549,14 @@ main>section.dragging{z-index:5;box-shadow:0 8px 30px rgba(0,0,0,.45);opacity:.8
 #dropviews figcaption{font:10px var(--mono);color:var(--dim);padding:2px}
 #drop button,#dropform button{font:12px var(--sans);padding:5px 9px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer}
 #dropform input[type=text],#plform input{flex:1 1 120px;min-width:0;font:13px var(--sans);padding:6px 8px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
-.legend b{font-weight:400}.lx{color:var(--x)}.ly{color:var(--y)}.lz{color:var(--z)}.lsnd{color:#a0aab9}.limp{color:var(--warn)}.limps{color:var(--bad)}
+.legend b{font-weight:400}
+main>section.psel{outline:2px solid var(--accent,#4cc38a);outline-offset:2px}
+.selband{position:fixed;z-index:50;border:1px dashed var(--accent,#4cc38a);background:rgba(76,195,138,.10);pointer-events:none}
+#selnote{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:51;background:var(--panel,#1a1f25);border:1px solid var(--line,#2a313a);border-radius:6px;padding:6px 12px;font-size:13px}.lx{color:var(--x)}.ly{color:var(--y)}.lz{color:var(--z)}.lsnd{color:#a0aab9}.limp{color:var(--warn)}.limps{color:var(--bad)}
 </style></head><body>
 <header><h1>Go2 Live Sensors</h1><span class="sub" id="conn">connecting…</span><span id="autorec" class="autorec" role="status" title="Every session with the dog is saved automatically to ~/oliver/go2_recordings (auto_*)" hidden><i></i>auto recording</span>
 <div class="dogst" id="dogst" role="status"><b id="dogstb">…</b><span id="dogstt"></span><span id="motst" class="motchip" role="button" tabindex="0" hidden title="Motor temperatures"></span><span id="l515stc"></span><span id="wdst"></span></div><div class="chips" id="chips"></div><button id="resetlayout" type="button" title="Put every panel back in its default place and size">Reset layout</button></header>
+<div id="selnote" role="status" hidden></div>
 <main>
 <section class="full ctlbar" id="ctlbar"><div id="ctltext">Control: checking…</div>
 <div class="ctlbtns"><button id="takeover">Take over</button><button id="handback" hidden>Hand back to agents</button></div><div class="motwarn" id="motwarn" role="alert" hidden><span id="motwarntxt"></span><button type="button" id="motlie" title="Lie the dog down (what the Drive panel's Lie down does)">Lie down</button></div><div class="battwarn" id="battwarn" role="alert" hidden><span id="battwarntxt"></span><button type="button" id="battwarnx" title="Hide until the next 10% drop">ok</button></div></section>
@@ -3220,9 +3224,10 @@ function defaults(){const P=pitch(),sky=new Array(COLS).fill(0),out={};
   out[secKey(sec)]={x:best.x,y:best.y,w,h};for(let i=best.x;i<best.x+w;i++)sky[i]=best.y+h});
  return out}
 const hit=(a,b)=>a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
-function resolve(base,fixed){   // visible panels only; `fixed` keeps its spot, the rest move down until clear (gridstack style)
+function resolve(base,fixed){   // visible panels only; `fixed` (a key, or a Set of keys for a group) keeps its spot, the rest move down until clear (gridstack style)
  const items=panels().filter(s=>!s.hidden&&base[secKey(s)]).map(s=>({k:secKey(s),...base[secKey(s)]}));
- items.sort((a,b)=>(b.k===fixed)-(a.k===fixed)||a.y-b.y||a.x-b.x);
+ const isF=k=>fixed instanceof Set?fixed.has(k):k===fixed;
+ items.sort((a,b)=>isF(b.k)-isF(a.k)||a.y-b.y||a.x-b.x);
  const placed=[],out={...base};
  for(const it of items){let c;while((c=placed.find(p=>hit(p,it))))it.y=c.y+c.h;placed.push(it);out[it.k]={x:it.x,y:it.y,w:it.w,h:it.h}}
  return out}
@@ -3242,18 +3247,45 @@ function setFree(on){if(on===FREE)return;FREE=on;MAIN.classList.toggle('free',on
 function ghost(r){if(!GHOST){GHOST=document.createElement('div');GHOST.className='lghost';MAIN.appendChild(GHOST)}
  if(!r){GHOST.hidden=true;return}GHOST.hidden=false;place(GHOST,r)}
 const NODRAG='button,input,select,textarea,label,a,summary,[contenteditable],iframe,canvas';
+// 12-02 (Oliver): select several panels and move them together. Drag across empty space (between or below the
+// panels) to box-select; Shift/Ctrl-click a header to add or remove one; click empty space or Esc to clear.
+let SEL=new Set();
+const secByKey=k=>panels().find(s=>secKey(s)===k);
+function showSel(){panels().forEach(s=>s.classList.toggle('psel',SEL.has(secKey(s))));
+ const n=$('selnote');if(n){n.hidden=SEL.size<2;n.textContent=`${SEL.size} panels selected: drag any of their headers to move them together · Esc clears`}}
+addEventListener('keydown',e=>{if(e.key==='Escape'&&SEL.size){SEL.clear();showSel()}});
+(()=>{let b=null;const band=document.createElement('div');band.className='selband';band.hidden=true;document.body.appendChild(band);
+ MAIN.addEventListener('pointerdown',e=>{if(!FREE||e.button||e.target!==MAIN)return;
+  b={x0:e.clientX,y0:e.clientY,add:e.shiftKey||e.ctrlKey||e.metaKey,prev:new Set(SEL),moved:false};MAIN.setPointerCapture(e.pointerId);e.preventDefault()});
+ MAIN.addEventListener('pointermove',e=>{if(!b)return;const x1=Math.min(b.x0,e.clientX),y1=Math.min(b.y0,e.clientY),x2=Math.max(b.x0,e.clientX),y2=Math.max(b.y0,e.clientY);
+  if(!b.moved&&x2-x1<4&&y2-y1<4)return;b.moved=true;
+  Object.assign(band.style,{left:x1+'px',top:y1+'px',width:(x2-x1)+'px',height:(y2-y1)+'px'});band.hidden=false;
+  SEL=new Set(b.add?b.prev:[]);panels().forEach(s=>{if(s.hidden)return;const r=s.getBoundingClientRect();
+   if(r.left<x2&&r.right>x1&&r.top<y2&&r.bottom>y1)SEL.add(secKey(s))});showSel()});
+ const fin=()=>{if(!b)return;if(!b.moved&&!b.add){SEL.clear();showSel()}b=null;band.hidden=true};
+ MAIN.addEventListener('pointerup',fin);MAIN.addEventListener('pointercancel',fin)})();
 panels().forEach(sec=>{const h=sec.querySelector('h2');if(!h)return;
- h.classList.add('draghd');h.title='Drag to move this panel';
+ h.classList.add('draghd');h.title='Drag to move this panel · Shift-click to select several, or drag across empty space';
  const rz=document.createElement('i');rz.className='rsz';rz.title='Drag to resize';
  const er=document.createElement('i');er.className='rsz-r';er.title='Drag to change the width';
  const eb=document.createElement('i');eb.className='rsz-b';eb.title='Drag to change the height';sec.append(er,eb,rz);
  let d=null;
  const start=(e,mode)=>{if(!FREE||e.button)return;if(mode==='move'&&e.target.closest(NODRAG))return;
-  const k=secKey(sec),r=resolve(PLAY,null)[k];d={mode,k,x0:e.clientX,y0:e.clientY,r0:{...r},base:{...PLAY},cur:{...r},moved:false};
+  const k=secKey(sec);
+  if(mode==='move'&&(e.shiftKey||e.ctrlKey||e.metaKey)){SEL.has(k)?SEL.delete(k):SEL.add(k);showSel();e.preventDefault();e.stopPropagation();return}
+  if(mode==='move'&&SEL.size&&!SEL.has(k)){SEL.clear();showSel()}
+  const all=resolve(PLAY,null),r=all[k];d={mode,k,x0:e.clientX,y0:e.clientY,r0:{...r},base:{...PLAY},cur:{...r},moved:false};
+  if(mode==='move'&&SEL.size>1&&SEL.has(k)){d.group=[...SEL].filter(q=>all[q]);d.g0=Object.fromEntries(d.group.map(q=>[q,{...all[q]}]));d.gd={dx:0,dy:0}}
   e.currentTarget.setPointerCapture(e.pointerId);e.preventDefault();e.stopPropagation()};
  const move=e=>{if(!d)return;const P=pitch(),dx=e.clientX-d.x0,dy=e.clientY-d.y0;
   if(!d.moved&&Math.hypot(dx,dy)<4)return;
-  if(!d.moved){d.moved=true;window.__DRAG=true;sec.classList.add('dragging');document.body.classList.add('dragging')}
+  if(!d.moved){d.moved=true;window.__DRAG=true;sec.classList.add('dragging');document.body.classList.add('dragging');
+   if(d.group)d.group.forEach(q=>{const s2=secByKey(q);s2&&s2.classList.add('dragging')})}
+  if(d.group){const g=Object.values(d.g0),mnx=Math.min(...g.map(q=>q.x)),mxx=Math.max(...g.map(q=>q.x+q.w)),mny=Math.min(...g.map(q=>q.y));
+   d.gd={dx:Math.max(-mnx,Math.min(COLS-mxx,Math.round(dx/P.cx))),dy:Math.max(-mny,Math.round(dy/P.cy))};
+   d.group.forEach(q=>{const s2=secByKey(q);if(s2)s2.style.transform=`translate(${dx}px,${dy}px)`});
+   if(e.clientY<50)scrollBy(0,-18);else if(e.clientY>innerHeight-50)scrollBy(0,18);
+   ghost({...d.g0[d.k],x:d.g0[d.k].x+d.gd.dx,y:d.g0[d.k].y+d.gd.dy});return}
   const r={...d.r0};
   if(d.mode==='move'){r.x=Math.max(0,Math.min(COLS-r.w,Math.round(d.r0.x+dx/P.cx)));r.y=Math.max(0,Math.round(d.r0.y+dy/P.cy));sec.style.transform=`translate(${dx}px,${dy}px)`}
   else{if(d.mode!=='h')r.w=Math.max(2,Math.min(COLS-r.x,Math.round(d.r0.w+dx/P.cx)));
@@ -3262,7 +3294,10 @@ panels().forEach(sec=>{const h=sec.querySelector('h2');if(!h)return;
   if(r.x===d.cur.x&&r.y===d.cur.y&&r.w===d.cur.w&&r.h===d.cur.h&&GHOST&&!GHOST.hidden)return;
   d.cur=r;ghost(r)};       // only the snap outline moves during a drag (no panel resizes, no redraws: no flicker)
  const end=()=>{if(!d)return;const dd=d;d=null;if(!dd.moved)window.__DRAG=false;sec.style.transform='';sec.classList.remove('dragging');document.body.classList.remove('dragging');ghost(null);
-  if(!dd.moved)return;PLAY=resolve({...dd.base,[dd.k]:dd.cur},dd.k);saveLay();
+  if(dd.group)dd.group.forEach(q=>{const s2=secByKey(q);if(s2){s2.style.transform='';s2.classList.remove('dragging')}});
+  if(!dd.moved)return;
+  if(dd.group){const nb={...dd.base};dd.group.forEach(q=>{nb[q]={...dd.g0[q],x:dd.g0[q].x+dd.gd.dx,y:dd.g0[q].y+dd.gd.dy}});PLAY=resolve(nb,new Set(dd.group))}
+  else PLAY=resolve({...dd.base,[dd.k]:dd.cur},dd.k);saveLay();
   window.__DRAG=false;window.__ROQUIET=performance.now()+300;apply(resolve(PLAY,null));
   // one redraw with the latest data once the new sizes are laid out
   requestAnimationFrame(()=>{const p=PENDING;PENDING=null;try{if(p)render(p);else redrawAll()}catch(e){}})};
