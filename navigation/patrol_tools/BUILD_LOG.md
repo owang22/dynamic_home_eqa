@@ -224,3 +224,8 @@ turns and reverses were refused. Changes (navigation/go2_agent.py):
 gpt-agent got stuck by Joseph's desk (turns blocked by something 0.20 m away, forward blocked, reverse stalled) and
 never tried back_out. The blocked-turn, blocked-forward and stalled-move refusals now end with HINT_BACK_OUT ("if the
 dog drove into this tight spot, back_out reverses it along the way it came; then turn or replan"). Wording only.
+Follow-up 13:55: go_to at the same spot gave up 4x with "not turning" (turn commanded, yaw unchanged; replans 0),
+because only turn_blocked refusals triggered the 12-01 back-out recovery. Now:
+- the turn stall returns why.code "turn_stalled" + stall info and suggests back_out or an arc with dog_avoid: false;
+- go_to treats turn_stalled like turn_blocked: back_out 0.4 m and replan (at most twice);
+- move/strafe stalls name the one-shot dog_avoid: false option (HINT_DOG_AVOID). test_trail_backout.py: all passed.

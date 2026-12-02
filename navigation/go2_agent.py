@@ -103,6 +103,9 @@ TRAIL_LAT_M = 0.10                           # a reverse path counts as "on the 
 TRAIL_YAW_DEG = 30.0                         # ... and with the dog's heading within this of the trail's
 TRAIL_NEW_M = 0.03                           # a live cell this close to the body's width along the trail is new: stop
 BACK_OUT_DEFAULT_M = 0.5                     # back_out: default length
+HINT_DOG_AVOID = ("(if stall.dog_avoid_on is true and surround shows nothing that close, the dog's own obstacle "
+                  "avoidance probably stopped it: a move or arc with dog_avoid: false, at most 0.30 m at 0.25 m/s, gets "
+                  "past it; the console's lidar checks still apply)")   # 12-02: gpt-agent stalled at Joseph's desk
 HINT_BACK_OUT = ("(if the dog drove into this tight spot, back_out reverses it along the way it came; "
                  "then turn or replan from the open space)")   # 12-02: gpt-agent got stuck by a desk without trying it
 BACK_OUT_LOOK_M, BACK_OUT_GAIN, BACK_OUT_WMAX = 0.30, 1.2, 0.5   # pure pursuit in reverse: lookahead, rad/s per rad, cap
@@ -925,7 +928,8 @@ class Agents:
                     t_start = time.monotonic()
                     continue
                 return {"result": "blocked", "side": "front" if sign > 0 else "back",
-                        "reason": "not making progress (avoidance stopped it, or something is in the way) " + HINT_BACK_OUT,
+                        "reason": "not making progress (avoidance stopped it, or something is in the way) "
+                                  + HINT_DOG_AVOID + " " + HINT_BACK_OUT,
                         "moved_m": round(done * sign, 3), "stall": self.stall_info()}
             v = max(MIN_SPEED, min(MOVE_SPEED, left * 1.2)) * sign if sign > 0 else -BACK_SPEED
             if v_max is not None:
@@ -1084,7 +1088,7 @@ class Agents:
                 hist.popleft()
             if now - t_start > STALL_S + 0.5 and hist and done - hist[0][1] < STALL_M:
                 return {"result": "blocked", "side": side, "moved_m": round(done * sign, 3), "lateral": True,
-                        "reason": "not making progress (avoidance stopped it, or something is in the way)",
+                        "reason": "not making progress (avoidance stopped it, or something is in the way) " + HINT_DOG_AVOID,
                         "stall": self.stall_info(), "stall_info": self.stall_info(), "stopped_by": "progress", "low": low}
             v = LAT_V if not self.caps else min(LAT_V, self.caps["v"])
             if v_max is not None:
@@ -1191,7 +1195,11 @@ class Agents:
             while hist and now - hist[0][0] > STALL_S:
                 hist.popleft()
             if now - start > STALL_S + 0.5 and hist and turned - hist[0][1] < math.radians(3):
-                return {"result": "blocked", "reason": "not turning", "turned": turned * sign, "yaw": yaw}
+                return {"result": "blocked", "reason": "not turning (the dog did not rotate; its own obstacle avoidance "
+                        "may be holding it): back_out, or an arc with dog_avoid: false, usually frees it",
+                        "turned": turned * sign, "yaw": yaw, "stall": self.stall_info(),
+                        "why": {"code": "turn_stalled", "detail": "turn commanded, yaw unchanged for "
+                                f"{STALL_S:.0f} s"}}
             # rock forward/back a little while turning so every foot keeps stepping (no dragged pivot foot)
             back = 0.0 if self.caps else -min(TURN_ROCK_V, BACK_SPEED)   # patrols: never rock backwards (unseen rear)
             rock = TURN_ROCK_V if int((now - start) / TURN_ROCK_S) % 2 == 0 else back
@@ -1879,7 +1887,7 @@ class Agents:
                 # 12-01: nose up against something, or a turn refused next to it: back out the way it came, then
                 # re-plan (around the obstacle, if blocking said where), instead of giving up where it got stuck
                 front = (self.surround().get("margins") or {}).get("front")
-                turnb = (r.get("why") or {}).get("code") == "turn_blocked"
+                turnb = (r.get("why") or {}).get("code") in ("turn_blocked", "turn_stalled")   # 12-02: stalled too
                 if turnb or (front is not None and front < RECOVER_FRONT_M):
                     rb = self._back_out(RECOVER_BACK_M, max(1.0, min(15.0, deadline - time.monotonic())))
                     if rb["result"] == "done" and rb.get("moved_m", 0.0) < -0.1:
