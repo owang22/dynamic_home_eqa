@@ -2661,10 +2661,8 @@ main>section.dragging{z-index:5;box-shadow:0 8px 30px rgba(0,0,0,.45);opacity:.8
 <section><h2>Places <span id="plnote"></span></h2><div id="places"></div>
 <form id="plform"><input id="plid" type="text" placeholder="name, e.g. Sofa 2" maxlength="60" required><input id="pldesc" type="text" placeholder="what is here"><button>Save this spot</button></form>
 <div class="legend">Saves where the dog stands now, and guesses where the thing is: the first wall or furniture straight ahead of the camera. To mark a place later, click the thing on the map instead. Click a place here to show its camera cone. Agents read this list.</div></section>
-<section><h2>Orientation (IMU) and sound</h2><canvas id="rpyplot" class="fill" width="600" height="180"></canvas>
-<div class="legend"><b class="lx">roll</b><b class="ly">pitch</b><b class="lz">yaw</b> · last 20 s, degrees ·
-<b class="lsnd">sound</b> loudness from the dog mic (bottom band) · <b class="limp">▲</b> impulse: 4× louder than the second before;
-<b class="limps">▲</b> while the dog stood still (no footsteps to explain it)</div>
+<section><h2>Orientation (IMU)<span> and sound</span></h2><canvas id="rpyplot" class="fill" width="600" height="180"></canvas>
+<div class="legend"><b class="lx">roll</b><b class="ly">pitch</b><b class="lz">yaw</b><b class="lsnd">mic loudness</b><b class="limp">▲ impulse</b><b class="limps">▲ impulse, standing</b> · last 20 s</div>
 <dl class="kv" id="imu" style="margin-top:10px"></dl></section>
 <section><h2>Odometry</h2><dl class="kv" id="odom"></dl></section>
 <section><h2>Body state</h2><dl class="kv" id="state"></dl></section>
