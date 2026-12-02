@@ -33,6 +33,10 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
 from go2_interfaces.msg import IMU, Go2State, WebRtcReq
+try:
+    from go2_interfaces.msg import AudioData   # dog mic (driver audio patch, 11-30)
+except ImportError:
+    AudioData = None
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -261,6 +265,9 @@ def _trim_snapshot(snap):
             v = {kk: vv for kk, vv in v.items() if kk not in ("driver", "driver_ip", "speeds")}
         elif v and k == "rec":
             v = {kk: v.get(kk) for kk in ("running", "auto", "name", "mb", "free_gb")}
+        elif v and k == "audio":      # the bag has the full audio; keep only the loudest window of the last second
+            w = v.get("w") or []
+            v = {"rms_max": max((x[1] for x in w), default=None), "x_max": max((x[2] for x in w), default=None)}
         out[k] = v
     return out
 
@@ -648,6 +655,9 @@ class Collector(Node):
         self.create_subscription(PointCloud2, "/point_cloud2", self.on_cloud, q)
         self.create_subscription(Image, "/camera/image_raw", self.on_image, q)
         self.create_subscription(String, "/go2/motor_temps", self.on_motors, 10)
+        self._aud = deque(maxlen=100)            # (t, rms) of the last 1 s of 10 ms mic windows: onset baseline
+        if AudioData is not None:
+            self.create_subscription(AudioData, "/go2/audio", self.on_audio, 10)
         # L515 raw depth/colour/camera_info and the dog camera_info, kept briefly for /agent/view (read-only)
         types = {"Image": Image, "CompressedImage": CompressedImage, "CameraInfo": CameraInfo}
         for kind, typ, topic in go2_patrol.L515_TOPICS:
@@ -867,6 +877,29 @@ class Collector(Node):
                              "acc": [r(v) for v in m.accelerometer],
                              "temp": int(m.temperature)}
             self.stamp("imu")
+
+    def on_audio(self, m):
+        """Live mic loudness for the Orientation panel (display only): 10 ms RMS windows, each with its onset ratio
+        x = RMS / median RMS of the second before (the measure the offline bump finder uses). /events carries the
+        last second of windows, so the page misses none between its 10 Hz updates."""
+        try:
+            a = np.frombuffer(bytes(m.data), np.int16).astype(np.float32)
+            n = len(a) // 480
+            if not n:
+                return
+            rms = np.sqrt((a[:n * 480].reshape(n, 480) ** 2).mean(1))
+            t0 = m.time_frame / 1e9 if m.time_frame else time.time() - n * 0.01
+            out = []
+            for i, v in enumerate(rms):
+                base = float(np.median([x for _, x in self._aud])) if len(self._aud) >= 20 else float(v)
+                self._aud.append((t0 + i * 0.01, float(v)))
+                out.append([round(t0 + i * 0.01, 3), int(v), round(float(v) / max(base, 50.0), 1)])
+        except Exception:
+            return
+        with lock:
+            prev = (latest.get("audio") or {}).get("w") or []
+            latest["audio"] = {"w": (prev + out)[-100:]}
+            self.stamp("audio")
 
     def on_odom(self, m):
         p, o = m.pose.pose.position, m.pose.pose.orientation
@@ -2329,7 +2362,7 @@ PAGE = r"""<!doctype html>
 <title>Go2 Live Sensors</title>
 <style>
 :root{--bg:#0f1214;--panel:#171b1e;--line:#262c31;--fg:#dfe5e8;--dim:#7d8a92;--accent:#4fb3a9;
---warn:#e0a84a;--bad:#e06a5a;--x:#e06a5a;--y:#7cc46d;--z:#5b9be0;
+--warn:#e0a84a;--bad:#e06a5a;--x:#e06a5a;--y:#7cc46d;--z:#5b9be0;--snd:rgba(160,170,185,.40);
 --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 var(--sans)}
 header{display:flex;flex-wrap:wrap;gap:12px;align-items:baseline;padding:14px 16px;border-bottom:1px solid var(--line)}
@@ -2516,7 +2549,7 @@ main>section.dragging{z-index:5;box-shadow:0 8px 30px rgba(0,0,0,.45);opacity:.8
 #dropviews figcaption{font:10px var(--mono);color:var(--dim);padding:2px}
 #drop button,#dropform button{font:12px var(--sans);padding:5px 9px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer}
 #dropform input[type=text],#plform input{flex:1 1 120px;min-width:0;font:13px var(--sans);padding:6px 8px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
-.legend b{font-weight:400}.lx{color:var(--x)}.ly{color:var(--y)}.lz{color:var(--z)}
+.legend b{font-weight:400}.lx{color:var(--x)}.ly{color:var(--y)}.lz{color:var(--z)}.lsnd{color:#a0aab9}.limp{color:var(--warn)}.limps{color:var(--bad)}
 </style></head><body>
 <header><h1>Go2 Live Sensors</h1><span class="sub" id="conn">connecting…</span><span id="autorec" class="autorec" role="status" title="Every session with the dog is saved automatically to ~/oliver/go2_recordings (auto_*)" hidden><i></i>auto recording</span>
 <div class="dogst" id="dogst" role="status"><b id="dogstb">…</b><span id="dogstt"></span><span id="motst" class="motchip" role="button" tabindex="0" hidden title="Motor temperatures"></span><span id="l515stc"></span><span id="wdst"></span></div><div class="chips" id="chips"></div><button id="resetlayout" type="button" title="Put every panel back in its default place and size">Reset layout</button></header>
@@ -2628,8 +2661,10 @@ main>section.dragging{z-index:5;box-shadow:0 8px 30px rgba(0,0,0,.45);opacity:.8
 <section><h2>Places <span id="plnote"></span></h2><div id="places"></div>
 <form id="plform"><input id="plid" type="text" placeholder="name, e.g. Sofa 2" maxlength="60" required><input id="pldesc" type="text" placeholder="what is here"><button>Save this spot</button></form>
 <div class="legend">Saves where the dog stands now, and guesses where the thing is: the first wall or furniture straight ahead of the camera. To mark a place later, click the thing on the map instead. Click a place here to show its camera cone. Agents read this list.</div></section>
-<section><h2>Orientation (IMU)</h2><canvas id="rpyplot" class="fill" width="600" height="180"></canvas>
-<div class="legend"><b class="lx">roll</b><b class="ly">pitch</b><b class="lz">yaw</b> · last 20 s, degrees</div>
+<section><h2>Orientation (IMU) and sound</h2><canvas id="rpyplot" class="fill" width="600" height="180"></canvas>
+<div class="legend"><b class="lx">roll</b><b class="ly">pitch</b><b class="lz">yaw</b> · last 20 s, degrees ·
+<b class="lsnd">sound</b> loudness from the dog mic (bottom band) · <b class="limp">▲</b> impulse: 4× louder than the second before;
+<b class="limps">▲</b> while the dog stood still (no footsteps to explain it)</div>
 <dl class="kv" id="imu" style="margin-top:10px"></dl></section>
 <section><h2>Odometry</h2><dl class="kv" id="odom"></dl></section>
 <section><h2>Body state</h2><dl class="kv" id="state"></dl></section>
@@ -2646,6 +2681,10 @@ const f=(v,n=2)=>(v>=0?' ':'')+Number(v).toFixed(n);
 const kv=(el,rows)=>{el.innerHTML=rows.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('')};
 const hist=[];const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
+const ahist=[];let audT=0;   // [t, rms, onset x, dog still] per 10 ms mic window, last 20 s (mic clock)
+function addAudio(au,still){if(!au||!au.w)return;for(const w of au.w)if(w[0]>audT){audT=w[0];ahist.push([w[0],w[1],w[2],still])}
+ while(ahist.length&&audT-ahist[0][0]>20)ahist.shift()}
+const IMPX=4;
 function plotRPY(){const c=$('rpyplot');if(FREE){const r=c.getBoundingClientRect();if(r.width>50&&r.height>50&&(Math.abs(c.width-r.width)>2||Math.abs(c.height-r.height)>2)){c.width=Math.round(r.width);c.height=Math.round(r.height)}}
  else if(c.width!==600||c.height!==180){c.width=600;c.height=180}
  const g=c.getContext('2d'),W=c.width,H=c.height;g.clearRect(0,0,W,H);
@@ -2654,7 +2693,13 @@ function plotRPY(){const c=$('rpyplot');if(FREE){const r=c.getBoundingClientRect
   g.fillStyle=css('--dim');g.font='11px monospace';g.fillText(d+'°',4,y-3)});
  ['--x','--y','--z'].forEach((col,i)=>{g.strokeStyle=css(col);g.lineWidth=1.6;g.beginPath();
   hist.forEach((h,j)=>{const x=W-(now-h.t)/20*W,y=H/2-Math.max(-45,Math.min(45,h.v[i]*180/Math.PI))/45*(H/2);
-   j?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()})}
+   j?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()});
+ if(ahist.length){const bh=H*0.38,db=v=>Math.max(0,Math.min(1,(20*Math.log10(Math.max(v,1))-50)/40));  // 50..90 dB
+  g.fillStyle=css('--snd')||'rgba(150,150,150,.45)';g.beginPath();g.moveTo(W,H);
+  ahist.forEach(a=>{g.lineTo(W-(audT-a[0])/20*W,H-db(a[1])*bh)});g.lineTo(W-(audT-ahist[0][0])/20*W,H);g.closePath();g.fill();
+  let last=-1;ahist.forEach((a,i)=>{if(a[2]<IMPX||a[0]-last<0.25)return;last=a[0];const x=W-(audT-a[0])/20*W,y=H-db(a[1])*bh-4;
+   g.fillStyle=a[3]?(css('--bad')||'#e5534b'):(css('--warn')||'#d29922');g.beginPath();g.moveTo(x,y);g.lineTo(x-5,y-9);g.lineTo(x+5,y-9);g.closePath();g.fill();
+   g.font='10px monospace';g.fillText(a[2].toFixed(0)+'×',x+6,y-2)})}}
 
 // draw canvases at their on-screen size (sharp at any panel size); returns the size in CSS px
 // (square, but never taller than most of the window)
@@ -2820,8 +2865,13 @@ function render(d){const a=d.age||{};
   return `<span class="chip ${cls}">${k} ${t==null?'—':t<1.5?'live':t.toFixed(0)+'s'}</span>`}).join('')+battChip(d.battery)+patrolChip(d.patrol);
  battWarn(d.battery);
  if(d.imu){const i=d.imu;hist.push({t:performance.now()/1000,v:i.rpy});while(hist.length&&performance.now()/1000-hist[0].t>20)hist.shift();
+  const sp=d.state&&d.state.velocity?Math.hypot(d.state.velocity[0],d.state.velocity[1]):null;
+  addAudio(d.audio,sp!=null&&sp<0.05);
+  const imp=ahist.filter(a=>a[2]>=IMPX),li=imp[imp.length-1],lvl=ahist.length?ahist.slice(-10).reduce((m,a)=>Math.max(m,a[1]),0):null;
   kv($('imu'),[['roll / pitch / yaw (°)',`${deg(i.rpy[0])} / ${deg(i.rpy[1])} / ${deg(i.rpy[2])}`],
-   ['gyro (rad/s)',i.gyro.map(v=>f(v)).join(' ')],['accel (m/s²)',i.acc.map(v=>f(v)).join(' ')],['IMU temp (°C)',i.temp]])}
+   ['gyro (rad/s)',i.gyro.map(v=>f(v)).join(' ')],['accel (m/s²)',i.acc.map(v=>f(v)).join(' ')],['IMU temp (°C)',i.temp],
+   ['sound now',lvl==null?'no mic data':`${(20*Math.log10(Math.max(lvl,1))).toFixed(0)} dB (RMS ${lvl})`],
+   ['last impulse',li?`${(audT-li[0]).toFixed(1)} s ago, ${li[2].toFixed(0)}× ${li[3]?'while standing still':'while moving'}`:'none in 20 s']])}
  plotRPY();
  if(d.odom){const o=d.odom;kv($('odom'),[['frame',o.frame],['x / y / z (m)',o.pos.map(v=>f(v)).join(' ')],
   ['heading (°)',deg(o.yaw)],['vx / vy (m/s)',f(o.vel[0])+' '+f(o.vel[1])],['turn rate (rad/s)',f(o.vel[2])]])}

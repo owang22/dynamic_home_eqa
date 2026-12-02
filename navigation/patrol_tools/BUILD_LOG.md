@@ -211,3 +211,11 @@ turns and reverses were refused. Changes (navigation/go2_agent.py):
   api_spec.json (entry added by hand: make_api_spec.py already fails on 25 undescribed routes, older than this).
 - Offline test with a simulated dog: navigation/tools/test_trail_backout.py, 23/23 pass (run in go2_test).
   Not yet tried on the dog.
+
+## 2026-12-02 12:15 Z690: live mic loudness on the console (Oliver's ask)
+- go2_dashboard.py subscribes /go2/audio (display only) and sends the last 1 s of 10 ms RMS windows on /events as
+  `audio.w = [[t, rms, x], ...]`, x = RMS / median of the second before (same onset measure as the offline bump finder).
+- The Orientation panel ("Orientation (IMU) and sound") draws the loudness as a band under roll/pitch/yaw on the same
+  20 s axis, with a triangle at each impulse (x >= 4): amber while moving, red while the dog stood still (speed < 0.05,
+  no footsteps to explain it). Rows "sound now" and "last impulse" under the plot.
+- events.jsonl keeps only audio.rms_max / x_max per state line (the bag has the full audio).
