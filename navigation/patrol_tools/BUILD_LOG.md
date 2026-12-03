@@ -236,3 +236,19 @@ click empty space or Esc clears. Dragging the header of any selected panel moves
 resolve() now takes a Set of fixed keys so the group keeps its spots and the rest move down. Headless test: box-select
 2 panels, group move +2 cols +3 rows, no visible overlaps, Shift-click adds a 3rd.
 Also deployed with this: the Orientation (IMU) layout-key fix (43a8168f3f).
+
+## 2026-12-02 evening: collision sounds, first normal-sound model (offline)
+- Ground truth: in the 18:28 tour Oliver made deliberate collisions and marked 14 hits plus 3 lie/stand bumps on the
+  review page (`auto_20261202_182832/collision_labels.json`).
+- `tools/extract_audio_ds.py` (runs in go2_test) dumps audio, IMU, go2_states and cmd_log of every closed bag that
+  has audio to `exports/audio_ds/`. 20 sessions, about 2.3 h.
+- `tools/audio_novelty.py`: a Gaussian-mixture model of normal sounds (log-mel contrast and decay, 150 Hz–20 kHz),
+  overall and per motion context (still/walk/turn/lunge/liestand), trained on everything except the marked moments.
+  The `cv` subcommand tests it by time blocks, so no sound is scored by a model that saw it.
+- Held-out result on the tour (756 sudden sounds, 14 hits):
+  - AUC: loudness 0.70, 3–12 kHz brightness 0.80, novelty 0.89, max(novelty, brightness) 0.90.
+  - About 5 of the 14 hits rank in the top 30, and about 10 in the top 75.
+  - Conditioning on motion did NOT help once a leak was fixed (it reached 0.93 while hits right before a lie-down
+    were being counted as lie/stand sounds).
+- Limits: go2_states runs at 20 Hz and has foot_force and foot positions all zero, so footstep timing can't be
+  predicted yet. Dull hits (the cabinet backing, chair thuds) are the misses.
