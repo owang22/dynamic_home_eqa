@@ -31,7 +31,7 @@ on 18:28:33-18:30:10 · **off** 18:30:10-18:33:35 · on 18:33:35-18:35:47 · **o
 
 ## Update 19:xx: Oliver's labels are in
 These are exact moments Oliver marked by hand on the review page. They are also saved in `collision_labels.json` in the session folder.
-- Walking collisions (15): 18:30:29.41, 18:31:18.78, 18:32:34.59, 18:32:53.70, 18:33:05.07, 18:33:49.08,
+- Walking collisions (14): 18:30:29.41, 18:31:18.78, 18:32:34.59, 18:32:53.70, 18:33:05.07, 18:33:49.08,
   18:33:49.50, 18:33:49.73, 18:34:38.96, 18:34:56.55, 18:35:23.29, 18:35:23.66, 18:36:25.43,
   18:36:55.55 (the dog backed into a cabinet and tilted forward).
 - Bumps from lying down or standing up (3): 18:35:00.53, 18:35:03.15, 18:36:32.05.
