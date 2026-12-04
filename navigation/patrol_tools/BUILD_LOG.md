@@ -252,3 +252,9 @@ Also deployed with this: the Orientation (IMU) layout-key fix (43a8168f3f).
     were being counted as lie/stand sounds).
 - Limits: go2_states runs at 20 Hz and has foot_force and foot positions all zero, so footstep timing can't be
   predicted yet. Dull hits (the cabinet backing, chair thuds) are the misses.
+
+## 2026-12-03: manual recordings are saved like automatic ones
+- The console's manual Record button used to save uncompressed bags: raw camera frames (2.7 MB each), no mic audio
+  and no command log (the 12-03 `go2_*_camera_lidar_l515` sessions). It now uses the same zstd-per-message options
+  and the full-size camera JPEG as auto recording, and always adds `/go2/audio` and `/go2/cmd_log`.
+- `dash.log` now records who started each manual recording.

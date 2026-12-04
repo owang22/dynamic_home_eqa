@@ -181,7 +181,12 @@ class Recorder:
                 if self.free_gb() < REC_MIN_FREE_GB:
                     return f"Less than {REC_MIN_FREE_GB} GB free on disk"
                 self.name = time.strftime("go2_%Y%m%d_%H%M%S_") + "_".join(g for g in groups if g != "pose")
-                extra, topics = "", " ".join(t for g in groups for t in REC_TOPICS[g])
+                # 12-03 (Oliver): manual bags are saved like auto ones: zstd per message, camera as the console's
+                # full-size JPEG (raw frames were 2.7 MB each), plus the mic and the command log, which they lacked.
+                tl = [("/camera/image_raw/compressed" if t == "/camera/image_raw" else t) for g in groups for t in REC_TOPICS[g]]
+                tl += [t for t in (CMD_LOG_TOPIC, "/go2/audio") if t not in tl]
+                extra, topics = " ".join(AUTO_REC_ARGS), " ".join(tl)
+                print(f"manual recording {self.name} started by {by}: {topics}", flush=True)
             env = dict(os.environ, HOME="/tmp", ROS_LOG_DIR="/tmp/roslog_rec")
             # Runs as root like the driver: ROS's shared-memory transport delivers nothing between
             # different users, so a recorder running as the host user saved empty bags.
@@ -1102,7 +1107,7 @@ class Collector(Node):
             img = img[:, :, ::-1]
         with lock:
             full["img"], full["t"] = img, time.time()
-        if REC.auto and REC.running():   # auto recording saves the camera as full-size JPEG (~35x smaller than raw)
+        if REC.running() and (REC.auto or "camera" in REC.groups):   # recordings save the camera as full-size JPEG (~35x smaller than raw)
             ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, AUTO_REC_JPEG_Q])
             if ok:
                 c = CompressedImage()
