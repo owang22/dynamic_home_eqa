@@ -11,6 +11,8 @@ changed when they did not.
 The only differences from the end of 12-05:
 - The metal tape measure on Oliver's desk was moved slightly, and a white tie is now held under it.
 - Mild differences in Oliver's clothes, where his phone lies, and his water bottle.
+- The dog's own light is **green** today (obstacle avoidance on at the start) instead of **blue** yesterday (avoidance
+  off for the whole 12-05 run). It shows in reflections. This is the robot's state, not a change to the lab.
 
 Everything else (including the items moved during the 12-05 run: hex wrench sets and red wire stripper at Joseph's
 desk, the conference chair next to Oliver's desk, the extra table next to Liying's desk, the Tumax box and orange
