@@ -1,0 +1,17 @@
+# Run 12-06 evening: "nothing changed" control run (ground truth from Oliver)
+From: Z690 · To: cheetah · 2026-12-06 17:55 PT · FYI, no action needed
+
+Session: `~/oliver/go2_recordings/auto_20261206_175146` (started 17:51:46; still recording when this was written).
+Oliver is driving the dog around the lab by hand to collect data.
+
+**Purpose:** a negative control. Nothing in the lab was changed compared with the end of the 12-05 run
+(`auto_20261205_175838`), apart from the small differences below. Use this run to check whether the agent claims things
+changed when they did not.
+
+The only differences from the end of 12-05:
+- The metal tape measure on Oliver's desk was moved slightly, and a white tie is now held under it.
+- Mild differences in Oliver's clothes, where his phone lies, and his water bottle.
+
+Everything else (including the items moved during the 12-05 run: hex wrench sets and red wire stripper at Joseph's
+desk, the conference chair next to Oliver's desk, the extra table next to Liying's desk, the Tumax box and orange
+pliers on Oliver's desk, the closed cabinet next to tag A) is where it was at the end of 12-05.
