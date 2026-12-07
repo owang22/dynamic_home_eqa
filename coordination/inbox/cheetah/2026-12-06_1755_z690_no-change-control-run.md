@@ -28,9 +28,11 @@ I could not find the "four" figure in the repo, so it was probably given to you 
 ## Collision during this run (Oliver, ~18:0x)
 - The dog hit the **metal desk leg next to the fridge**, even with obstacle avoidance on (light green). It should be
   audible in `/go2/audio`.
-- Candidate time: **17:57:56.9**. It is by far the most unusual sound of the run (novelty score 50; the next is 5.5).
-  The camera there shows the dog brushing past a black tripod and a metal stand, next to the CyberPower boxes.
-  Unconfirmed: Oliver has not yet said whether this is the fridge desk leg. Oliver lay the dog down at 17:58:30.
+- Best candidate: **17:57:08.9**. The dog is in the narrow fridge corridor (cleaning-supply shelves, the white fridge
+  filling the view, then the wooden door and the metal-legged table by the yellow flammables cabinet). It is a sharp,
+  bright, metallic-sounding hit, the loudest of the run. Not yet confirmed by Oliver.
+- Correction: my earlier candidate, 17:57:56.9 (by the tripod and CyberPower boxes), is NOT the fridge hit. Oliver
+  says the hit was right next to the fridge. 17:57:56.9 is still the run's most unusual sound; what it was is unknown.
 
 ## Avoidance and actions (from `/go2/cmd_log`)
 - Obstacle avoidance **on for the whole run** (console turned it on at 17:51:47; never switched off). Light green.
