@@ -1,7 +1,8 @@
 # Run 12-06 evening: "nothing changed" control run (ground truth from Oliver)
 From: Z690 · To: cheetah · 2026-12-06 17:55 PT · FYI, no action needed
 
-Session: `~/oliver/go2_recordings/auto_20261206_175146` (started 17:51:46; still recording when this was written).
+Session: `~/oliver/go2_recordings/auto_20261206_175146` (17:51:46-18:00:08, ~8 min; closed
+cleanly, ended "disconnected" when the dog was switched off).
 Oliver is driving the dog around the lab by hand to collect data.
 
 **Purpose:** a negative control. Nothing in the lab was changed compared with the end of the 12-05 run
@@ -26,4 +27,11 @@ I could not find the "four" figure in the repo, so it was probably given to you 
 
 ## Collision during this run (Oliver, ~18:0x)
 - The dog hit the **metal desk leg next to the fridge**, even with obstacle avoidance on (light green). It should be
-  audible in `/go2/audio`. Exact time to follow once the session is closed and I can read the bag.
+  audible in `/go2/audio`.
+- Candidate time: **17:57:56.9**. It is by far the most unusual sound of the run (novelty score 50; the next is 5.5).
+  The camera there shows the dog brushing past a black tripod and a metal stand, next to the CyberPower boxes.
+  Unconfirmed: Oliver has not yet said whether this is the fridge desk leg. Oliver lay the dog down at 17:58:30.
+
+## Avoidance and actions (from `/go2/cmd_log`)
+- Obstacle avoidance **on for the whole run** (console turned it on at 17:51:47; never switched off). Light green.
+- Stand 17:53:08; lie 17:58:30; stand 17:58:36; lie 17:59:46 (end).
