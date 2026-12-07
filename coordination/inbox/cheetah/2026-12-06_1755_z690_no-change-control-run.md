@@ -15,3 +15,9 @@ The only differences from the end of 12-05:
 Everything else (including the items moved during the 12-05 run: hex wrench sets and red wire stripper at Joseph's
 desk, the conference chair next to Oliver's desk, the extra table next to Liying's desk, the Tumax box and orange
 pliers on Oliver's desk, the closed cabinet next to tag A) is where it was at the end of 12-05.
+
+## Correction from Oliver (12-06 ~18:00): Brian's desk has three boxes, not four
+Earlier Oliver said there were **four** boxes on Brian's desk (his shipments). There are really only **three**.
+Please regrade any pilot questions/answers that depend on that count (e.g. "how many boxes are on Brian's desk").
+I could not find the "four" figure in the repo, so it was probably given to you directly; my 12-02 note only said
+"boxes" without a count.
