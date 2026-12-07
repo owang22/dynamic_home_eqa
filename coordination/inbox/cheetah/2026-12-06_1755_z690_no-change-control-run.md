@@ -23,3 +23,7 @@ Earlier Oliver said there were **four** boxes on Brian's desk (his shipments). T
 Please regrade any pilot questions/answers that depend on that count (e.g. "how many boxes are on Brian's desk").
 I could not find the "four" figure in the repo, so it was probably given to you directly; my 12-02 note only said
 "boxes" without a count.
+
+## Collision during this run (Oliver, ~18:0x)
+- The dog hit the **metal desk leg next to the fridge**, even with obstacle avoidance on (light green). It should be
+  audible in `/go2/audio`. Exact time to follow once the session is closed and I can read the bag.
