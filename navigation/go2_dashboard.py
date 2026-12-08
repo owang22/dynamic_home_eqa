@@ -110,7 +110,9 @@ REC_DIR = "/recordings"
 REC_TOPICS = {"camera": ["/camera/image_raw", "/camera/camera_info"],
               "lidar": ["/point_cloud2"],
               "pose": ["/odom", "/imu", "/tf", "/tf_static", "/joint_states", "/go2_states",
-                       "/go2/motor_temps"],     # motor temperatures (patch_driver_motor_temps.sh; absent without it)
+                       "/go2/motor_temps",      # motor temperatures (patch_driver_motor_temps.sh; absent without it)
+                       "/go2/lowstate_fast", "/go2/sport_fast"],   # full-rate state for collision detection
+                       # (driver_patches/patch_driver_fast_state.sh; absent without it)
               # RealSense L515 on the dog (l515_go2_pi4_bridge receiver, may be off). Colour as the Pi's JPEG, depth
               # as raw 16-bit mm; /go2/l515/points and the raw colour image are left out (rebuilt from these).
               "l515": ["/go2/l515/color/image_raw/compressed", "/go2/l515/color/camera_info",
