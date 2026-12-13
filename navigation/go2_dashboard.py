@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -64,7 +65,8 @@ SPORT_TOPIC = "rt/api/sport/request"
 AVOID_TOPIC = "rt/api/obstacles_avoid/request"
 # obstacles_avoid service API ids (unitree_sdk2 ObstaclesAvoidClient)
 AVOID_SWITCH_SET, AVOID_MOVE, AVOID_USE_API = 1001, 1003, 1004
-CONTROL_NETS = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "172.17.0.0/18")]  # localhost + lab Wi-Fi/LAN
+# localhost + lab Wi-Fi/LAN + Tailscale (12-12: dog at Oliver's home; 100.64.0.0/10 = only devices on his Tailscale account)
+CONTROL_NETS = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "172.17.0.0/18", "100.64.0.0/10")]
 DRIVER_HOLD_S = 3.0        # a driver keeps control this long after their last command
 CMD = {"StopMove": 1003, "StandUp": 1004, "StandDown": 1005, "BalanceStand": 1002, "Euler": 1007}
 HEAD_MAX = math.radians(30)   # how far the body may tilt to point the camera up or down
@@ -141,6 +143,19 @@ CMD_LOG_TOPIC = "/go2/cmd_log"   # std_msgs/String JSON, one per command the con
 AUTO_REC_TOPICS = (["/camera/image_raw/compressed", "/camera/camera_info", "/point_cloud2", CMD_LOG_TOPIC]
                    + REC_TOPICS["pose"] + REC_TOPICS["l515"]
                    + ["/go2/audio"])   # 11-30: dog mic, 48 kHz mono s16 (patch_driver_audio.sh), Oliver OK
+# 12-12 (Oliver, IRB): bags keep only FACE-BLURRED camera images. privacy/face_blur_node.py (started by
+# run_go2_keys.sh) publishes them; if it is not running, the bag has no camera images at all (never the raw ones).
+# GO2_BLUR_REC=0 in the container's environment records the raw topics as before.
+BLUR_REC = os.environ.get("GO2_BLUR_REC", "1").strip().lower() not in ("0", "false", "off", "no")
+BLUR_TOPICS = {"/camera/image_raw/compressed": "/camera/image_blurred/compressed",
+               "/go2/l515/color/image_raw/compressed": "/go2/l515/color/image_blurred/compressed"}
+
+
+def blur_topics(tl):
+    return [BLUR_TOPICS.get(t, t) for t in tl] if BLUR_REC else list(tl)
+
+
+AUTO_REC_TOPICS = blur_topics(AUTO_REC_TOPICS)
 # zstd per message shrinks lidar clouds ~5x. rosbag2's compression queue defaults to 1 and then drops messages
 # (most clouds were lost in a replay test), so give it room and two threads.
 AUTO_REC_ARGS = ["--compression-mode", "message", "--compression-format", "zstd",
@@ -187,6 +202,7 @@ class Recorder:
                 # full-size JPEG (raw frames were 2.7 MB each), plus the mic and the command log, which they lacked.
                 tl = [("/camera/image_raw/compressed" if t == "/camera/image_raw" else t) for g in groups for t in REC_TOPICS[g]]
                 tl += [t for t in (CMD_LOG_TOPIC, "/go2/audio") if t not in tl]
+                tl = blur_topics(tl)   # 12-12: blurred camera images only (see BLUR_REC)
                 extra, topics = " ".join(AUTO_REC_ARGS), " ".join(tl)
                 print(f"manual recording {self.name} started by {by}: {topics}", flush=True)
             env = dict(os.environ, HOME="/tmp", ROS_LOG_DIR="/tmp/roslog_rec")
@@ -1553,6 +1569,164 @@ def snapshot():
     return snap
 
 
+# 12-12 (Oliver): the console's "Check" button. One pass over what I used to check by hand when asked "is the dog
+# up?": network path, driver data, camera, battery, motors, face blur, recording, L515 + its Pi, lidar, watchdog,
+# Ask the dog. Read-only, ~1-3 s (short TCP probes). Addresses from /site.env (go2_site.env on the host).
+# "Reconnect" (POST /check/reconnect, drive-allowed clients) stops the dog, then asks the host watchdog to run
+# go2_wake.sh (it restarts the driver only if no data arrives; starts face blur, console, L515 if missing).
+WAKE_REQ = {"t": 0.0, "by": None}
+
+
+def _site_env():
+    out = {}
+    try:
+        with open("/site.env") as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    out[k.strip()] = v.strip().strip("'\"")
+    except OSError:
+        pass
+    return out
+
+
+def _tcp_ms(host, port, timeout=1.5):
+    if not host:
+        return None
+    t = time.monotonic()
+    try:
+        socket.create_connection((host, port), timeout=timeout).close()
+        return round((time.monotonic() - t) * 1000)
+    except OSError:
+        return None
+
+
+def _blur_stats():
+    """face_blur_node.py in this container: running? fps and ms/frame from its last two (30 s apart) log lines."""
+    try:
+        running = subprocess.run(["pgrep", "-f", "face_blur_node.py"], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, timeout=3).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        running = None
+    pts = []
+    try:
+        with open("/tmp/face_blur.log", "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 3000))
+            for line in f.read().decode(errors="replace").splitlines():
+                m = re.search(r"\[(\d+\.\d+)\].*'dog_frames': (\d+).*'dog_ms_sum': (\d+)", line)
+                if m:
+                    pts.append((float(m.group(1)), int(m.group(2)), int(m.group(3))))
+    except OSError:
+        pass
+    out = {"running": running, "fps": None, "ms": None, "log_age_s": None}
+    if pts:
+        out["log_age_s"] = round(time.time() - pts[-1][0])
+    if len(pts) >= 2 and pts[-1][1] >= pts[-2][1] and pts[-1][0] > pts[-2][0]:
+        (t0, n0, s0), (t1, n1, s1) = pts[-2], pts[-1]
+        out["fps"] = round((n1 - n0) / (t1 - t0), 1)
+        out["ms"] = round((s1 - s0) / (n1 - n0)) if n1 > n0 else None
+    return out
+
+
+def run_check():
+    snap = snapshot()
+    age = snap.get("age") or {}
+    env = _site_env()
+    dog = env.get("GO2_DOG_IP") or os.environ.get("ROBOT_IP")
+    pi_ip = (env.get("GO2_PI") or "").rpartition("@")[2]
+    items = []
+
+    def add(key, label, level, detail, fix=""):
+        items.append({"key": key, "label": label, "level": level, "detail": detail, "fix": fix})
+
+    fmt = lambda a: "never" if a is None else f"{a:.1f} s old" if a < 90 else f"{a / 60:.0f} min old"   # noqa: E731
+    odom = age.get("odom")
+    data = odom is not None and odom < 3
+    ms = _tcp_ms(dog, 9991)
+    if ms is not None:
+        add("net", "Network to dog", "ok", f"{dog} answers in {ms} ms")
+    elif data:
+        add("net", "Network to dog", "ok", f"{dog}: data is arriving (its setup port is busy, which is normal)")
+    else:
+        add("net", "Network to dog", "bad", f"{dog} does not answer",
+            "Is the dog on? If yes: the laptop or Pi sharing your home network over Tailscale may be asleep or have "
+            "Tailscale off. If the dog got a new address, put it in ~/oliver/go2_site.env on the Z690 (GO2_DOG_IP).")
+    if data:
+        add("driver", "Driver connection", "ok", f"connected, newest data {odom:.1f} s old")
+    elif ms is not None:
+        add("driver", "Driver connection", "bad", f"the dog answers but sends no data (odom {fmt(odom)})",
+            "Close the Unitree app on every phone (the dog allows one connection), then press Reconnect. "
+            "The watchdog also retries by itself every 3 min.")
+    else:
+        add("driver", "Driver connection", "bad", f"no data (odom {fmt(odom)})", "Fix the network first (above).")
+    cam = age.get("camera")
+    add("camera", "Head camera", "ok" if cam is not None and cam < 3 else "bad" if data else "off", f"newest frame {fmt(cam)}")
+    b = snap.get("battery") or {}
+    if b.get("soc") is not None:
+        soc, stale = b["soc"], b.get("stale")
+        add("battery", "Battery", "off" if stale else "ok" if soc >= 30 else "warn" if soc >= 15 else "bad",
+            f"{soc}%" + (" (old reading)" if stale else "") + (f", {b['voltage']:.1f} V" if b.get("voltage") else ""),
+            "" if stale or soc >= 30 else "Charge soon: lie the dog down and plug it in.")
+    m = snap.get("motors") or {}
+    if m.get("max") is not None and not m.get("stale"):
+        lvl = "bad" if m["max"] >= m.get("hot_c", 70) else "warn" if m["max"] >= m.get("warn_c", 60) else "ok"
+        add("motors", "Motors", lvl, f"hottest {m['max']} °C ({str(m.get('hottest') or '?').replace('_', ' ')})",
+            "" if lvl == "ok" else "Lie the dog down to let the motors cool.")
+    bl = _blur_stats()
+    if not bl["running"]:
+        add("blur", "Face blur", "bad", "not running: recordings have NO camera images until it is back",
+            "Press Reconnect (the wake script starts it).")
+    elif cam is not None and cam < 3 and not bl["fps"]:
+        add("blur", "Face blur", "warn", "running, but no frames blurred in its last report (it reports every 30 s)",
+            "If this stays, press Reconnect.")
+    else:
+        add("blur", "Face blur", "ok", "running" + (f", {bl['fps']} fps, {bl['ms']} ms per frame" if bl["fps"] else ""))
+    rec, ai = snap.get("rec") or {}, (snap.get("rec") or {}).get("auto_info") or {}
+    free = rec.get("free_gb")
+    if rec.get("error"):
+        add("rec", "Recording", "bad", f"error: {rec['error']}")
+    elif rec.get("running"):
+        add("rec", "Recording", "ok" if free is None or free >= 50 else "warn",
+            f"{rec.get('name', '?').split('/')[0]}: {rec.get('secs', 0) // 60} min, {rec.get('mb', 0):.0f} MB"
+            + (" (blurred camera images)" if BLUR_REC else " (RAW camera images)") + (f"; {free} GB free" if free is not None else ""))
+    else:
+        add("rec", "Recording", "ok" if ai.get("enabled") else "warn",
+            ("auto recording on, " + str(ai.get("state") or "waiting") + " (starts when the dog is on and moving)")
+            if ai.get("enabled") else "not recording, auto recording off")
+    l5 = snap.get("l515") or {}
+    if l5.get("online"):
+        add("l515", "L515 camera", "ok", f"{l5.get('fps') or 0:.1f} fps")
+    else:
+        pms = _tcp_ms(pi_ip, 22)
+        if pms is None:
+            add("l515", "L515 camera", "warn", f"offline; its Pi does not answer at {pi_ip or '?'}",
+                "Put the Pi on the same Wi-Fi as the dog, then set GO2_PI in ~/oliver/go2_site.env on the Z690.")
+        else:
+            add("l515", "L515 camera", "warn", f"offline; its Pi answers at {pi_ip} ({pms} ms)",
+                "Press Reconnect (starts the sender on the Pi and the bridge here).")
+    cl = age.get("cloud")
+    add("lidar", "Lidar", "ok" if cl is not None and cl < 3 else "warn" if data else "off", f"newest point cloud {fmt(cl)}")
+    w = WATCHDOG
+    if w and time.time() - w.get("received_t", 0) < 60:
+        add("watchdog", "Watchdog", "ok", "running" + (f"; last action: {w['last_action']}" if w.get("last_action") else ""))
+    else:
+        add("watchdog", "Watchdog", "warn", "not reporting (it reconnects the dog by itself and runs Reconnect)",
+            "On the Z690: cd ~/oliver && nohup /usr/bin/python3 go2_watchdog.py >/dev/null 2>&1 &")
+    try:
+        cs = json.loads(urllib.request.urlopen(f"{AGENT_CHAT_URL}/chat/status", timeout=1.5).read())
+        add("chat", "Ask the dog", "ok", "busy answering" if cs.get("busy") else "ready")
+    except Exception:
+        add("chat", "Ask the dog", "warn", "its runner is not running",
+            "On the Z690: cd ~/oliver && nohup /usr/bin/python3 go2_agent_chat.py >> logs/agent_chat/server.out 2>&1 &")
+    worst = "bad" if any(i["level"] == "bad" for i in items) else "warn" if any(i["level"] == "warn" for i in items) else "ok"
+    return {"t": round(time.time(), 1), "level": worst, "items": items,
+            "wake": {"requested_t": WAKE_REQ["t"] or None, "by": WAKE_REQ["by"],
+                     "last_action": (w or {}).get("last_action"),
+                     "watchdog_ok": bool(w and time.time() - w.get("received_t", 0) < 60)}}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -1636,7 +1810,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        if not (path in ("/cmd", "/map", "/map/objects", "/map/proposals", "/deploying", "/watchdog", "/patrol/check") or path.startswith(("/agent/", "/places", "/label/", "/agentchat/"))):
+        if not (path in ("/cmd", "/map", "/map/objects", "/map/proposals", "/deploying", "/watchdog", "/patrol/check", "/check/reconnect") or path.startswith(("/agent/", "/places", "/label/", "/agentchat/"))):
             return self.send_error(404)
         if path == "/watchdog":     # ~/oliver/go2_watchdog.py on this machine: its latest status, shown on the page
             try:
@@ -1653,7 +1827,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(400, str(e))
             global WATCHDOG
             WATCHDOG = dict(req, received_t=round(time.time(), 2))
-            return self.send_json(200, {"result": "done"})
+            return self.send_json(200, {"result": "done", "wake_req_t": WAKE_REQ["t"] or None})
         if path == "/deploying":    # deploy_console.sh, this machine only: stop the dog, refuse motion until restart
             try:
                 ip = ipaddress.ip_address(self.client_address[0].removeprefix("::ffff:"))
@@ -1671,6 +1845,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"result": "done", "deploying": DEPLOYING, "boot_id": BOOT_ID})
         if not self.can_control():
             return self.send_error(403, "Drive controls only work from the lab network")
+        if path == "/check/reconnect":       # the Check panel's Reconnect: stop the dog, then the host watchdog wakes
+            if DEPLOYING:
+                return self.send_json(503, {"result": "refused", "reason": "console is deploying"})
+            stop_dog("Reconnect pressed on the Check panel")
+            WAKE_REQ.update(t=round(time.time(), 2), by=self.client_address[0])
+            ok = bool(WATCHDOG and time.time() - WATCHDOG.get("received_t", 0) < 60)
+            return self.send_json(200, {"result": "requested" if ok else "no_watchdog", "t": WAKE_REQ["t"]})
         if path.startswith("/agentchat/"):        # "Ask the dog": the host's agent runner; Stop always goes through
             rest = path[len("/agentchat/"):]
             if DEPLOYING and rest == "chat":
@@ -2040,6 +2221,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(AG.photo_bytes(self.path[len("/agent/photos/"):-4]), "image/jpeg")
         elif self.path.split("?")[0] == "/state.json":
             self.send_json(200, snapshot())
+        elif self.path.split("?")[0] == "/check":
+            self.send_json(200, run_check())
         elif self.path.split("?")[0] == "/history":
             # state once a second over the last hours (go2_history.py), plus line-up events and agent calls in that window
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -2476,6 +2659,14 @@ main.free .rsz-b{display:block;position:absolute;left:0;right:20px;bottom:0;heig
 main.free .rsz-r:hover,main.free .rsz-b:hover{background:color-mix(in srgb,var(--accent) 25%,transparent)}
 .lghost{pointer-events:none;border:1.5px dashed var(--accent);border-radius:6px;background:color-mix(in srgb,var(--accent) 8%,transparent);z-index:0}.lghost[hidden]{display:none}
 main>section.dragging{z-index:5;box-shadow:0 8px 30px rgba(0,0,0,.45);opacity:.85;outline:2px dashed var(--accent);outline-offset:2px}body.dragging,body.dragging *{cursor:grabbing!important;user-select:none;-webkit-user-select:none}
+#chkbtn{font:600 12px var(--sans);padding:3px 10px;border-radius:5px;border:1px solid var(--accent);background:var(--bg);color:var(--accent);cursor:pointer;margin-left:4px}#chkbtn:hover{background:var(--accent);color:var(--bg)}
+#chkpanel{position:fixed;z-index:60;top:56px;right:12px;width:min(440px,calc(100vw - 24px));max-height:calc(100vh - 72px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,.5);padding:12px}
+#chkpanel h3{margin:0 0 8px;font-size:14px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+#chkpanel .row{display:grid;grid-template-columns:20px 1fr;gap:2px 8px;padding:6px 0;border-top:1px solid var(--line)}
+#chkpanel .ic{font-weight:700;text-align:center}#chkpanel .ok .ic{color:var(--accent)}#chkpanel .warn .ic{color:var(--warn)}#chkpanel .bad .ic{color:var(--bad)}#chkpanel .off .ic{color:var(--dim)}
+#chkpanel .lb{font-weight:600}#chkpanel .dt{grid-column:2;color:var(--dim);font-size:12px}#chkpanel .fx{grid-column:2;font-size:12px;color:var(--fg)}
+#chkpanel .bar2{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}#chkpanel .bar2 button{font:600 12px var(--sans);padding:5px 10px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer}
+#chkpanel .bar2 button:disabled{opacity:.5;cursor:default}#chkmsg{font-size:12px;color:var(--dim);margin-top:6px}
 #resetlayout{font:11px var(--mono);padding:3px 8px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--dim);cursor:pointer}#resetlayout:hover{color:var(--fg)}
 .mapzoom{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 6px;font:11px var(--mono);color:var(--dim)}
 .mapzoom button{font:12px var(--mono);min-width:28px;padding:3px 7px;border-radius:4px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer}
@@ -2562,7 +2753,7 @@ main>section.psel{outline:2px solid var(--accent,#4cc38a);outline-offset:2px}
 #selnote{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:51;background:var(--panel,#1a1f25);border:1px solid var(--line,#2a313a);border-radius:6px;padding:6px 12px;font-size:13px}.lx{color:var(--x)}.ly{color:var(--y)}.lz{color:var(--z)}.lsnd{color:#a0aab9}.limp{color:var(--warn)}.limps{color:var(--bad)}
 </style></head><body>
 <header><h1>Go2 Live Sensors</h1><span class="sub" id="conn">connecting…</span><span id="autorec" class="autorec" role="status" title="Every session with the dog is saved automatically to ~/oliver/go2_recordings (auto_*)" hidden><i></i>auto recording</span>
-<div class="dogst" id="dogst" role="status"><b id="dogstb">…</b><span id="dogstt"></span><span id="motst" class="motchip" role="button" tabindex="0" hidden title="Motor temperatures"></span><span id="l515stc"></span><span id="wdst"></span></div><div class="chips" id="chips"></div><button id="resetlayout" type="button" title="Put every panel back in its default place and size">Reset layout</button></header>
+<div id="chkpanel" hidden role="dialog" aria-label="Dog check"><h3><span id="chkhead">Checking…</span><button id="chkx" type="button" aria-label="Close" style="background:none;border:0;color:var(--dim);font-size:18px;cursor:pointer">×</button></h3><div id="chkrows"></div><div class="bar2"><button id="chkagain" type="button">Check again</button><button id="chkwake" type="button" title="Stops the dog, then reconnects the driver if it has no data and starts face blur, console and L515 if they are down">Reconnect</button></div><div id="chkmsg"></div></div><div class="dogst" id="dogst" role="status"><b id="dogstb">…</b><span id="dogstt"></span><span id="motst" class="motchip" role="button" tabindex="0" hidden title="Motor temperatures"></span><span id="l515stc"></span><span id="wdst"></span><button id="chkbtn" type="button" title="Check the dog, network, face blur, recording and cameras now">Check</button></div><div class="chips" id="chips"></div><button id="resetlayout" type="button" title="Put every panel back in its default place and size">Reset layout</button></header>
 <div id="selnote" role="status" hidden></div>
 <main>
 <section class="full ctlbar" id="ctlbar"><div id="ctltext">Control: checking…</div>
@@ -2932,6 +3123,29 @@ function renderDog(d,a){const ds=d.dog_status||{},odom=a.odom,idle=ds.idle_s!=nu
  $('l515stc').textContent='L515 '+(wfresh&&w.l515_asleep?'asleep':l.online?'online':'offline');
  $('wdst').textContent=wfresh&&w.last_action?'watchdog: '+w.last_action:'';
  renderMotors(d.motors,a.motors,d.imu&&d.imu.temp)}
+// 12-12: Check button: GET /check runs every health check on the server and lists what is wrong and how to fix it.
+// Reconnect: POST /check/reconnect (stops the dog; the host watchdog then runs go2_wake.sh). Re-checks while waiting.
+const CHK={busy:false,timer:null,until:0};
+const chkEsc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function runCheck(){if(CHK.busy)return;CHK.busy=true;$('chkpanel').hidden=false;$('chkagain').disabled=true;
+ if(!$('chkrows').children.length)$('chkhead').textContent='Checking…';let j;
+ try{j=await (await fetch('/check',{cache:'no-store'})).json()}catch(e){$('chkhead').textContent='The console did not answer';CHK.busy=false;$('chkagain').disabled=false;return}
+ const ic={ok:'✓',warn:'!',bad:'✗',off:'–'},n=j.items.filter(i=>i.level==='bad'||i.level==='warn').length;
+ $('chkhead').textContent=(j.level==='ok'?'All good':j.level==='bad'?'Problem':'Mostly fine')+` · ${new Date(j.t*1000).toLocaleTimeString()}`;
+ $('chkrows').innerHTML=j.items.map(i=>`<div class="row ${i.level}"><span class="ic">${ic[i.level]||'?'}</span><span class="lb">${chkEsc(i.label)}</span><span class="dt">${chkEsc(i.detail)}</span>${i.fix&&i.level!=='ok'?`<span class="fx">→ ${chkEsc(i.fix)}</span>`:''}</div>`).join('');
+ const w=j.wake||{};$('chkwake').disabled=!allowed||!w.watchdog_ok;
+ $('chkwake').title=!allowed?'Reconnect needs a device that may drive (Enable driving)':!w.watchdog_ok?'The watchdog is not running, so Reconnect cannot work':$('chkwake').title;
+ if(Date.now()<CHK.until)$('chkmsg').textContent=`Reconnecting… (watchdog: ${w.last_action||'—'}). Re-checking every 5 s.`;
+ else if(CHK.until){CHK.until=0;clearInterval(CHK.timer);CHK.timer=null;$('chkmsg').textContent=`Reconnect finished or timed out (watchdog: ${w.last_action||'—'}).`}
+ CHK.busy=false;$('chkagain').disabled=false}
+$('chkbtn').addEventListener('click',()=>{if(!$('chkpanel').hidden&&!CHK.busy&&!CHK.timer){$('chkpanel').hidden=true;return}runCheck()});
+$('chkagain').addEventListener('click',runCheck);
+$('chkx').addEventListener('click',()=>{$('chkpanel').hidden=true});
+$('chkwake').addEventListener('click',async()=>{if(!confirm('Reconnect? This stops the dog first. The driver is restarted only if it gets no data.'))return;
+ $('chkwake').disabled=true;$('chkmsg').textContent='Asking the watchdog…';let j={};
+ try{j=await (await fetch('/check/reconnect',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json()}catch(e){}
+ if(j.result!=='requested'){$('chkmsg').textContent=j.result==='no_watchdog'?'The watchdog is not running, so nothing will reconnect.':'Reconnect was refused: '+(j.reason||'no answer');return}
+ CHK.until=Date.now()+150000;clearInterval(CHK.timer);CHK.timer=setInterval(runCheck,5000);runCheck()});
 // Motors: header chip (tap for per-leg max) and a banner when hot. Lie down only on a person's click, never by itself.
 const MOTWARN=60,MOTHOT=70;let MOTLEGS=false;
 const mname=n=>n?n.replace('_',' '):'?';
