@@ -86,6 +86,7 @@ STAND_H = 0.24                             # m; posture stand is done once the b
 POSTURE_S = 8.0                            # posture: give up waiting for the body height after this long
 RELOC_R = (0.5, 10.0)                      # relocalize search radius limits (m)
 STILL_S = 1.0                              # photos are taken after standing still this long
+BLUR_WAIT_S = 1.5
 GOAL_TOL_M = 0.20                          # go_to: close enough to the goal
 WAYPOINT_TOL_M = 0.15                      # go_to: move on to the next leg this close to a corner
 LOOKAHEAD_M = 0.5                          # go_to: steer toward the point this far ahead on the leg
@@ -1570,10 +1571,15 @@ class Agents:
             if now > deadline:
                 break     # take it anyway and say so
             time.sleep(0.05)
-        with self.lock:
-            img, ft = self.full["img"], self.full["t"]
-        if img is None or time.time() - ft > 2.0:
-            raise RuntimeError("no_camera_frame")
+        asked = time.time()
+        while True:
+            with self.lock:
+                img, ft = self.full["img"], self.full["t"]
+            if img is not None and ft >= asked:
+                break
+            if time.time() - asked > BLUR_WAIT_S:
+                raise RuntimeError("no_blurred_frame: face blur is down or behind, so no picture")
+            time.sleep(0.03)
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
         self.photo_n += 1
         pid = f"p{int(time.time())}_{self.photo_n}"

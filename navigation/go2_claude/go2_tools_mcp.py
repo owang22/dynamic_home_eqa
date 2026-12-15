@@ -170,7 +170,7 @@ L515 = os.environ.get("GO2_L515", "http://127.0.0.1:8081")   # RealSense L515 br
 @mcp.tool()
 def depth_view(note: str = "") -> list:
     """Look with the RealSense L515 depth camera mounted on the dog (front-facing, about 70 degrees wide).
-    Returns its colour image, a depth image (red = near, blue = 5 m or more, black = no return) and measured
+    Returns a depth image (red = near, blue = 5 m or more, black = no return) and measured
     distances to the nearest thing ahead, left and right. Use it to check how far away something is, whether
     a gap is wide enough, or what is right in front of the dog. Does not move the dog."""
     import struct
@@ -179,7 +179,7 @@ def depth_view(note: str = "") -> list:
         st = json.loads(urllib.request.urlopen(L515 + "/status.json", timeout=3).read()).get("camera") or {}
     except (urllib.error.URLError, OSError, ValueError):
         return ["The L515 depth camera is offline (its bridge is not running). Use take_photo instead."]
-    for kind, label in (("color", "L515 colour"), ("depth", "L515 depth (red near, blue 5 m+, black none)")):
+    for kind, label in (("depth", "L515 depth (red near, blue 5 m+, black none)"),):
         try:
             with urllib.request.urlopen(f"{L515}/{kind}.jpg", timeout=3) as r:
                 if r.status == 200:

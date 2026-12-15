@@ -564,6 +564,7 @@ latest = {"motors": None, "imu": None, "odom": None, "state": None, "joints": No
 map_png = {"data": None}         # latest lab map as PNG, for /map.png
 jpeg = {"data": None, "t": 0.0}
 full = {"img": None, "t": 0.0}   # latest camera frame at full size, for /frame.jpg
+blurred = {"img": None, "t": 0.0}
 jpeg_cond = threading.Condition()
 
 
@@ -695,6 +696,7 @@ class Collector(Node):
         self.last_cloud = 0.0
         self.vel_pub = self.create_publisher(Twist, "cmd_vel_out", 10)
         self.jpeg_pub = self.create_publisher(CompressedImage, "/camera/image_raw/compressed", 10)  # auto recording
+        self.create_subscription(CompressedImage, "/camera/image_blurred/compressed", self.on_blurred, 2)
         self.last_cmd = 0.0      # monotonic time of the last motion/posture command: AutoRecorder's idle check
         self.req_pub = self.create_publisher(WebRtcReq, "webrtc_req", 10)
         self.cmd_pub = self.create_publisher(String, CMD_LOG_TOPIC, 50)   # every command sent (cheetah 11-26)
@@ -1116,6 +1118,12 @@ class Collector(Node):
         TRAIL.offer(pose, data, t, odom["vel"][2] if odom else 0.0,
                     loc={"map_id": MAPPER.saved_at, "track_fit": li.get("track_fit"), "fresh_fit": li.get("fresh_fit"),
                          "lost": li.get("lost"), "suspect": li.get("suspect")} if pose else None)
+
+    def on_blurred(self, m):
+        img = cv2.imdecode(np.frombuffer(bytes(m.data), np.uint8), cv2.IMREAD_COLOR)
+        if img is not None:
+            with lock:
+                blurred["img"], blurred["t"] = img, time.time()
 
     def on_image(self, m):
         if m.encoding not in ("bgr8", "rgb8"):
@@ -3869,7 +3877,7 @@ def main():
     global NODE
     node = NODE = Collector()
     global AG, MAPPER, TRAIL, MARKERS, EXAMPLES, HIST
-    AG = Agents(node, latest, lock, full)
+    AG = Agents(node, latest, lock, blurred)
     MAPPER = Mapper("/maps", os.environ.get("MAP_NAME", "lab"))
     TRAIL = Trail("/maps", os.environ.get("MAP_NAME", "lab"))
     global KEEPOUT
