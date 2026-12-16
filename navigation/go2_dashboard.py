@@ -140,7 +140,8 @@ AUTO_REC_JPEG_Q = 80       # camera saved as full-size JPEG (~80 KB/frame) inste
 # simply missing from the bag (tested 2026-11-16). Measured with the L515 at ~8 Hz: depth 614 KB -> ~207 KB per
 # frame with zstd, colour JPEG ~46 KB: about +7.6 GB/hour (~9 GB/hour at its 10 Hz max) on top of the Go2's ~4.
 CMD_LOG_TOPIC = "/go2/cmd_log"   # std_msgs/String JSON, one per command the console sends or refuses (cheetah 11-26)
-AUTO_REC_TOPICS = (["/camera/image_raw/compressed", "/camera/camera_info", "/point_cloud2", CMD_LOG_TOPIC]
+LINK_TOPIC = "/go2/link_quality"
+AUTO_REC_TOPICS = (["/camera/image_raw/compressed", "/camera/camera_info", "/point_cloud2", CMD_LOG_TOPIC, LINK_TOPIC]
                    + REC_TOPICS["pose"] + REC_TOPICS["l515"]
                    + ["/go2/audio"])   # 11-30: dog mic, 48 kHz mono s16 (patch_driver_audio.sh), Oliver OK
 # 12-12 (Oliver, IRB): bags keep only FACE-BLURRED camera images. privacy/face_blur_node.py (started by
@@ -201,7 +202,7 @@ class Recorder:
                 # 12-03 (Oliver): manual bags are saved like auto ones: zstd per message, camera as the console's
                 # full-size JPEG (raw frames were 2.7 MB each), plus the mic and the command log, which they lacked.
                 tl = [("/camera/image_raw/compressed" if t == "/camera/image_raw" else t) for g in groups for t in REC_TOPICS[g]]
-                tl += [t for t in (CMD_LOG_TOPIC, "/go2/audio") if t not in tl]
+                tl += [t for t in (CMD_LOG_TOPIC, LINK_TOPIC, "/go2/audio") if t not in tl]
                 tl = blur_topics(tl)   # 12-12: blurred camera images only (see BLUR_REC)
                 extra, topics = " ".join(AUTO_REC_ARGS), " ".join(tl)
                 print(f"manual recording {self.name} started by {by}: {topics}", flush=True)

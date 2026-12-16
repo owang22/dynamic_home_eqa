@@ -66,11 +66,15 @@ docker cp -q "$HERE/go2_examples.py" $C:/root/go2_examples.py
 docker cp -q "$HERE/go2_history.py" $C:/root/go2_history.py
 docker cp -q "$HERE/go2_marker_table.py" $C:/root/go2_marker_table.py
 docker cp -q "$HERE/go2_patrol.py" $C:/root/go2_patrol.py
+docker cp -q "$HERE/go2_link_quality.py" $C:/root/go2_link_quality.py
 # 12-12 (Oliver, IRB): live face blur, started BEFORE the dashboard so no recording begins without it. Bags record
 # its blurred camera topics only (go2_dashboard.py BLUR_REC). Code + models in $HERE/privacy (from cheetah go2/privacy).
 docker exec $C mkdir -p /root/privacy && docker cp -q "$HERE/privacy/." $C:/root/privacy/
 if ! docker exec $C pgrep -f face_blur_node.py >/dev/null; then
     docker exec -d $C bash -c "$ROS && cd /root/privacy && exec python3 face_blur_node.py --model scrfd_10g.onnx --pose yolo11n-pose.onnx --threads 4 > /tmp/face_blur.log 2>&1"
+fi
+if ! docker exec $C pgrep -f go2_link_quality.py >/dev/null; then
+    docker exec -d -e GO2_DOG_IP=$DOG $C bash -c "$ROS && exec python3 /root/go2_link_quality.py > /tmp/link_quality.log 2>&1"
 fi
 if ! docker exec $C pgrep -f go2_dashboard.py >/dev/null; then
     docker exec -d -e MAP_NAME=${GO2_MAP:-lab} $C bash -c "$ROS && exec python3 /root/go2_dashboard.py 8080 > /tmp/dash.log 2>&1"
