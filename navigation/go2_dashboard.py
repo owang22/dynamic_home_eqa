@@ -1112,8 +1112,13 @@ class Collector(Node):
             latest["map_pose"] = pose
             if pose:
                 self.stamp("map_pose")
-        with jpeg_cond:
-            data, t = jpeg["data"], jpeg["t"]
+        with lock:
+            bimg, t = blurred["img"], blurred["t"]
+        data = None
+        if bimg is not None and time.time() - t <= 0.3:
+            ok, buf = cv2.imencode(".jpg", cv2.resize(bimg, (640, int(640 * bimg.shape[0] / bimg.shape[1]))),
+                                   [cv2.IMWRITE_JPEG_QUALITY, 70])
+            data = buf.tobytes() if ok else None
         li = MAPPER.loc_info() if pose else {}
         TRAIL.offer(pose, data, t, odom["vel"][2] if odom else 0.0,
                     loc={"map_id": MAPPER.saved_at, "track_fit": li.get("track_fit"), "fresh_fit": li.get("fresh_fit"),

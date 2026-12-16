@@ -100,7 +100,8 @@ if [ -n "$OLD" ]; then
 fi
 
 # ---- 5. start
-docker exec -d "$C" bash -c "$ROS && exec python3 /root/go2_dashboard.py $PORT > /tmp/dash.log 2>&1"
+GO2_MAP=$( [ -f "$HOME/oliver/go2_site.env" ] && . "$HOME/oliver/go2_site.env"; echo "${GO2_MAP:-lab}")
+docker exec -d -e MAP_NAME="$GO2_MAP" "$C" bash -c "$ROS && exec python3 /root/go2_dashboard.py $PORT > /tmp/dash.log 2>&1"
 ok=0
 for i in $(seq 40); do
     if http -f -o /dev/null "http://localhost:$PORT/state.json"; then ok=1; break; fi
