@@ -17,7 +17,21 @@ import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DOG, PI = "172.17.39.82", "khang@172.17.29.72"
+def _site():  # dog + L515 Pi addresses from go2_site.env (edit only that file when the dog moves)
+    d = {}
+    try:
+        for line in open(os.path.join(HERE, "go2_site.env")):
+            line = line.split("#")[0].strip()
+            if "=" in line:
+                k, v = line.split("=", 1)
+                d[k.strip()] = v.strip().strip("\"'")
+    except OSError:
+        pass
+    return d
+
+
+_SITE = _site()
+DOG, PI = _SITE.get("GO2_DOG_IP", "172.17.39.82"), _SITE.get("GO2_PI", "khang@172.17.29.72")
 PI_IP = PI.split("@")[1]
 CONSOLE = "http://127.0.0.1:8080/state.json"
 STALE_S, OFF_AFTER_S, WAKE_AFTER_S, WAKE_COOLDOWN_S, L515_COOLDOWN_S = 10, 30, 15, 180, 120
@@ -54,6 +68,7 @@ def main():
     l515_asleep = False
     l515_unplugged = False      # the Pi answers but has no RealSense on its USB
     last_action = None
+    handled_req = None          # console "Reconnect" (Check panel): wake_req_t from the POST /watchdog reply
     log("watchdog started")
     while True:
         now = time.time()
@@ -109,9 +124,21 @@ def main():
                   "l515_unplugged": l515_unplugged,
                   "last_action": last_action,
                   "last_wake_t": round(last_wake, 1) or None}
-        try:   # shown in the console header (POST /watchdog, localhost only)
-            urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080/watchdog", data=json.dumps(status).encode(),
-                                   headers={"Content-Type": "application/json"}, method="POST"), timeout=2).read()
+        try:   # shown in the console header (POST /watchdog, localhost only); the reply carries Reconnect requests
+            reply = json.loads(urllib.request.urlopen(urllib.request.Request(
+                "http://127.0.0.1:8080/watchdog", data=json.dumps(status).encode(),
+                headers={"Content-Type": "application/json"}, method="POST"), timeout=2).read() or b"{}")
+            req_t = reply.get("wake_req_t")
+            if handled_req is None:
+                handled_req = req_t or 0      # ignore a request older than this watchdog
+            elif req_t and req_t != handled_req and time.time() - req_t < 120:
+                handled_req = req_t
+                if time.time() - last_wake >= 20:
+                    last_wake = time.time()
+                    last_action = f"wake (Reconnect) at {time.strftime('%H:%M:%S')}"
+                    log("Reconnect pressed on the console: running go2_wake.sh")
+                    subprocess.Popen([os.path.join(HERE, "go2_wake.sh")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, start_new_session=True)
         except Exception:
             pass
         tmp = STATUS + ".tmp"
