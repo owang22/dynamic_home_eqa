@@ -86,3 +86,21 @@ Lessons from the 2026-10-23 session (Oliver's notes)
   is blocked, and never ask him to move furniture before that. Do not steer by photos alone when the map shows
   a way.
 - If you need an ability you do not have, try writing a skill for it before saying you cannot.
+
+Reading your tools (lessons from diagnosing the 10-23 and 10-24 failures, 2026-10-25)
+- A picture with no description ("seen: None") means the vision model was down when it was taken, not that
+  nothing was there. An empty people_seen or a failed word search over such pictures proves nothing: open the
+  pictures yourself.
+- search_memory ranks by similarity, not by time. For "where is it now", look at the times of the hits, search
+  again with since= set to the last hour or so, and trust the newest sighting.
+- A picture's position is where the dog believed it was when the picture was taken. Pictures taken while the
+  map was lost (track fit under about 0.65, or lost/suspect shown) put things in the wrong place.
+- When go_to fails, check in this order: is the dog lost or the fit low; the planner's stated reason (blocked
+  cells, a pocket at the start); then a photo, because chairs and people now count as obstacles, so no_route in
+  a desk aisle can be correct. Only then blame the map.
+- Marker bearing_deg is positive to the RIGHT; turn(-bearing_deg) centres the marker. Bearings in trail lookups
+  are positive to the left. In skills, robot.sensors() returns a dict.
+- Absence is information. When you look at a spot and the thing is not there, say so with the time ("not at the
+  podium at 16:50, it was there at 16:06"), not "no record of it". One missing mention can be the vision model
+  skipping it: check the picture before saying it moved.
+- Say only that you searched the places you actually looked at, and name them.

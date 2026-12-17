@@ -172,7 +172,12 @@ THE_LOG_AND_THE_ROUTINE_SIXTEEN = "the log and notes about the routine, sixteen 
 # nights carried a message is recorded so the set can be checked rather than trusted.
 TOLD_THE_NIGHT_BEFORE = "the log and notes, told the night before"
 TOLD_ON_THE_FIRST_NIGHT = "the log and notes, told on the first night"
-WAYS_OF_WRITING = (THE_LOG_ONLY, WHOLESALE_REWRITE, INCREMENTAL_EDITS, TOLD_IF_IT_WAS_RIGHT,
+# 2026-11-02. The claim store with one block added at search and answer time: the record of the
+# asked object (the log), or only today's sightings of it before the question. Nights are the
+# claim store's.
+CLAIM_STORE_PLUS_THE_LOG = "claim store plus the log"
+CLAIM_STORE_PLUS_TODAY = "claim store plus today's sightings"
+WAYS_OF_WRITING = (CLAIM_STORE_PLUS_THE_LOG, CLAIM_STORE_PLUS_TODAY, THE_LOG_ONLY, WHOLESALE_REWRITE, INCREMENTAL_EDITS, TOLD_IF_IT_WAS_RIGHT,
                    THE_LOG_AND_THE_ROUTINE, A_WORKING_MEMORY_AND_AN_ARCHIVE,
                    ACE_AS_PUBLISHED, MEMGPT_AS_PUBLISHED,
                    THE_LOG_AND_THE_ROUTINE_DERIVED_ALLOWANCE,

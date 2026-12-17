@@ -162,6 +162,50 @@ def the_log_block(eyes: Any, object_id: str, up_to_time: int,
     ])
 
 
+def todays_sightings_block(eyes: Any, object_id: str, the_question_moment: int) -> str:
+    """The asked object's sightings from earlier today, and the rooms looked in today without
+    finding it. Lines as in `what_you_have_seen_of`; only looks from the start of the
+    question's day to strictly before the question moment."""
+    day_start = the_question_moment - the_question_moment % 86400
+    in_window = lambda t: day_start <= t < the_question_moment  # noqa: E731
+    sightings = sorted([s for s in eyes.sightings_of(object_id) if in_window(s.time)],
+                       key=lambda s: s.time, reverse=True)
+    lines: List[str] = ["TODAY'S RECORD. What you have seen earlier today of the thing you "
+                        "were asked about.", ""]
+    if not sightings:
+        lines.append(f"You have not seen {object_id} earlier today.")
+    else:
+        lines.append(f"Every time you have seen {object_id} earlier today, newest first "
+                     f"({len(sightings)} in total):")
+        beside = _what_else_was_there(eyes, object_id, the_question_moment - 1)
+        for s in sightings:
+            others = beside.get((s.time, s.room), [])
+            with_it = ""
+            if others:
+                shown = others[:HOW_MANY_THINGS_BESIDE_IT]
+                with_it = ("; also in the room: " + ", ".join(shown)
+                           + (f", and {len(others) - len(shown)} other things"
+                              if len(others) > len(shown) else ""))
+            lines.append(f"- day {s.day} at {_clock(s.time)}: on the {s.place_id} "
+                         f"in the {s.room}{with_it}")
+    by_room: Dict[str, List[tuple]] = collections.defaultdict(list)
+    for look in eyes.looks:
+        if not in_window(look.time):
+            continue
+        if object_id in {s["object_id"] for s in look.sightings}:
+            continue
+        for target in look.targets:
+            by_room[target["name"]].append((look.day, look.time))
+    if by_room:
+        lines.append("")
+        lines.append("Rooms you have looked in earlier today without finding it:")
+        for room, when in sorted(by_room.items(), key=lambda kv: max(kv[1]), reverse=True):
+            newest = max(when)
+            lines.append(f"- {room}: {len(when)} look(s), most recently day "
+                         f"{newest[0]} at {_clock(newest[1])}")
+    return "\n".join(lines)
+
+
 def the_log_block_for_a_replay(eyes: Any, object_id: str, the_question_moment: int,
                                how_many: int = HOW_MANY_SIGHTINGS_TO_SHOW) -> str:
     """The record as it stood STRICTLY BEFORE a question - the only safe form for a replay.

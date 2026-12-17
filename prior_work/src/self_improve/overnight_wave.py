@@ -54,7 +54,7 @@ import time
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 
-from baselines.patrol.llm import LLMClient
+from baselines.patrol.llm import LLMClient, make_client
 from self_improve import search_driven as sd
 from self_improve.frozen_household import FrozenHousehold
 from self_improve.memory_notes import (A_PROFILE_AND_TOLD, A_PROFILE_OF_EACH_PERSON,
@@ -126,7 +126,12 @@ ARMS: Dict[str, Tuple[str, str, int]] = {
     # The log without the summaries: same search-time prompt as the control, empty notes block,
     # no nightly write. Separates what the raw record is worth from what the notes add.
     "log only, no notes": (THE_LOG_ONLY, MEMORY_GUIDED, 3),
+    # 2026-11-02: the claim store plus one block at search and answer time.
+    "claim store plus the log": (sd.CLAIM_STORE_PLUS_THE_LOG, MEMORY_GUIDED, 10),
+    "claim store plus today's sightings": (sd.CLAIM_STORE_PLUS_TODAY, MEMORY_GUIDED, 10),
     "last seen, no model": ("incremental edits", sd.LAST_SEEN, 10),
+    # 2026-11-02: last-seen with today's sightings merged in only at night.
+    "last seen, updated each night": ("incremental edits", sd.LAST_SEEN_NIGHTLY, 10),
     "prior only, no notes": ("incremental edits", sd.PRIOR_ONLY, 10),
     "wholesale rewrite": ("wholesale rewrite", MEMORY_GUIDED, 1),
 }
@@ -189,7 +194,8 @@ def cells_to_launch(arms=None, homes=PILOT_TEN):
 
 # `last seen, no model` calls no model at all, so it writes no notes and has no
 # night-one generation to warm. Everything else does.
-NEEDS_WARMING = tuple(a for a in ARMS if a != "last seen, no model")
+NEEDS_WARMING = tuple(a for a in ARMS if a not in ("last seen, no model",
+                                                   "last seen, updated each night"))
 
 
 def cell_dir(out: pathlib.Path, arm: str, household: str) -> pathlib.Path:
@@ -374,7 +380,7 @@ def run_one_arm(household: FrozenHousehold, arm: str, client: LLMClient,
     nights_that_wrote_nothing = [d for d, v in read if v is True]
     nights_with_no_signal = [d for d, v in read if v is None]
 
-    if sensing != sd.LAST_SEEN:
+    if sensing not in sd.THE_NO_MODEL_ARMS:
         block_arm = how == MEMGPT_AS_PUBLISHED
         if block_arm:
             silent = [n["day"] for n in nightly
@@ -448,10 +454,12 @@ def main(argv=None) -> int:
                         default=pathlib.Path("results/self_improve/overnight_wave"))
     parser.add_argument("--cache", type=pathlib.Path,
                         default=pathlib.Path("llm_prior_cache/self_improve"))
+    parser.add_argument("--backend", choices=["vllm", "anthropic"], default=None,
+                        help="model backend; default vllm, or $PATROL_LLM_BACKEND")
     args = parser.parse_args(argv)
 
     household = FrozenHousehold(args.banks / f"{args.household}.jsonl")
-    client = LLMClient(args.cache)
+    client = make_client(args.cache, args.backend)
     out = cell_dir(args.out, args.arm, household.name)
     result = run_one_arm(household, args.arm, client, out, args.last_day,
                          args.questions_per_day, args.budget, args.seed)

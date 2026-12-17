@@ -510,7 +510,7 @@ def one_cell(root: pathlib.Path, arm: str, household: FrozenHousehold,
     the_cell = json.loads((cell / "cell.json").read_text())
     if (cell / "notes.json").exists():
         notes = Notes.load(cell / "notes.json")
-    elif the_cell.get("sensing_arm") in ("last seen, no model",
+    elif the_cell.get("sensing_arm") in ("last seen, no model", "last seen, updated each night",
                                         "newest sighting, no model"):
         # AN ARM THAT WRITES NO NOTES HAS NO NOTES FILE, and requiring one made this arm
         # invisible: `one_cell` returned None for all ten of its cells, so the no-model rule

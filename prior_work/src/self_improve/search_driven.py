@@ -66,6 +66,7 @@ from self_improve.frozen_household import (BEYOND_REACH, FROZEN_BANKS, FrozenHou
                                            LookTarget, period_of_day)
 from self_improve.looking import TheHouseAsSeen, describe_look_for_the_model, hours_and_minutes
 from self_improve.memory_notes import (A_PROFILE_AND_TOLD, A_PROFILE_OF_EACH_PERSON,
+                                      CLAIM_STORE_PLUS_THE_LOG, CLAIM_STORE_PLUS_TODAY,
                                       TOLD_AND_ASKED_WHAT_CHANGES,
                                       THE_LOG_AND_THE_ROUTINE_DERIVED_ALLOWANCE,
                                       THE_LOG_AND_THE_ROUTINE_EIGHT,
@@ -99,7 +100,11 @@ FIXED_ROTATION = "fixed rotation"
 RANDOM = "random"
 PRIOR_ONLY = "prior only, no notes"
 LAST_SEEN = "last seen, no model"
-SENSING_ARMS = (MEMORY_GUIDED, FIXED_ROTATION, RANDOM, PRIOR_ONLY, LAST_SEEN)
+# 2026-11-02. LAST_SEEN with today's sightings held back until night: searches and the no-find
+# answer use the room list as it stood at the end of the previous night, like the nightly notes.
+LAST_SEEN_NIGHTLY = "last seen, updated each night"
+SENSING_ARMS = (MEMORY_GUIDED, FIXED_ROTATION, RANDOM, PRIOR_ONLY, LAST_SEEN, LAST_SEEN_NIGHTLY)
+THE_NO_MODEL_ARMS = (LAST_SEEN, LAST_SEEN_NIGHTLY)
 
 # WHAT CHANGED ON 2026-09-25, AND WHY THE OLD CELLS ARE UNDER `superseded_`. This arm used to
 # keep ONE sighting per object, overwritten every time the object was seen. So its first guess
@@ -153,6 +158,7 @@ SENSING_ARMS = (MEMORY_GUIDED, FIXED_ROTATION, RANDOM, PRIOR_ONLY, LAST_SEEN)
 # deciding which room to walk into.
 
 HOW_MEMORY_IS_WRITTEN = ("wholesale rewrite", "incremental edits",
+                         CLAIM_STORE_PLUS_THE_LOG, CLAIM_STORE_PLUS_TODAY,
                          TOLD_IF_IT_WAS_RIGHT, THE_LOG_AND_THE_ROUTINE,
                          A_WORKING_MEMORY_AND_AN_ARCHIVE, ACE_AS_PUBLISHED,
                          MEMGPT_AS_PUBLISHED, THE_LOG_AND_THE_ROUTINE_DERIVED_ALLOWANCE,
@@ -314,7 +320,8 @@ def choice_prompt(household: FrozenHousehold, notes: Notes, question: dict,
                   step: int, budget: int,
                   show_it_the_notes: bool = True,
                   the_record_to_read: Optional[str] = None,
-                  ask_what_the_people_are_doing: bool = False) -> List[dict]:
+                  ask_what_the_people_are_doing: bool = False,
+                  plainly: Optional[bool] = None) -> List[dict]:
     """THE INSTRUCTION COMES FIRST AND THE EXPLANATION AFTER.
 
     Not a stylistic choice. Measured on the note-writing prompt on 2026-09-24: with
@@ -340,7 +347,10 @@ def choice_prompt(household: FrozenHousehold, notes: Notes, question: dict,
         current = ("\n".join(c.as_plain_words() for c in notes.claims_in_reading_order(
             question["object_id"])) if notes.claims else "(nothing written yet)")
 
-    plainly = the_record_to_read is not None
+    # `plainly` (residents, the three-things block, the length line, the other system prompt)
+    # follows the record unless the caller sets it; the claim-store-plus arms set it False.
+    if plainly is None:
+        plainly = the_record_to_read is not None
     lines = (
         (told.the_people_who_live_here(household.asked_objects, household.resident_ids)
          + [""] + told.the_three_things_you_have(budget) + [""]) if plainly else []
@@ -437,6 +447,18 @@ class OneSearch:
     the_answer_named_a_room_the_search_had_ruled_out: bool = False
 
 
+CLAIM_STORE_PLUS = (CLAIM_STORE_PLUS_THE_LOG, CLAIM_STORE_PLUS_TODAY)
+
+
+def _the_claim_store_plus_block(how: str, eyes: TheHouseAsSeen, object_id: str,
+                                at_time: int) -> str:
+    """The one block the claim-store-plus arms add: the whole log (as the log-and-notes arm
+    sees it) or today's sightings before the question."""
+    if how == CLAIM_STORE_PLUS_THE_LOG:
+        return the_log_block(eyes, object_id, at_time)
+    return the_log_the_robot_reads.todays_sightings_block(eyes, object_id, at_time)
+
+
 def _room_of(household: FrozenHousehold, place: Optional[str]) -> Optional[str]:
     if not place:
         return None
@@ -452,6 +474,8 @@ def run_one_search(eyes: TheHouseAsSeen, household: FrozenHousehold, notes: Note
                    allowed_places: Set[str],
                    tell_it_what_it_ruled_out: bool = True,
                    where_it_has_been: Optional[
+                       Dict[str, List[Tuple[int, str, str]]]] = None,
+                   the_trail_to_record_into: Optional[
                        Dict[str, List[Tuple[int, str, str]]]] = None
                    ) -> OneSearch:
     """One question end to end: choose rooms, look, then answer.
@@ -472,6 +496,10 @@ def run_one_search(eyes: TheHouseAsSeen, household: FrozenHousehold, notes: Note
         times_seen_there_before=seen_before.get((question["object_id"], true_place or ""), 0))
 
     where_it_has_been = {} if where_it_has_been is None else where_it_has_been
+    # Sightings go into the trail the choice reads, unless a separate one is given (the nightly arm).
+    record_into = where_it_has_been if the_trail_to_record_into is None else the_trail_to_record_into
+    if sensing_arm == LAST_SEEN_NIGHTLY:
+        _nothing_from_today(where_it_has_been, day)
     rooms_left = list(household.rooms)
     found_here: Optional[str] = None
     notes_on_the_search: List[str] = []
@@ -493,14 +521,23 @@ def run_one_search(eyes: TheHouseAsSeen, household: FrozenHousehold, notes: Note
             # record, and a new variant gets it by being added to that tuple and nothing else.
             reads_its_record = (
                 notes.how_memory_is_written in THE_LOG_AND_THE_ROUTINE_FAMILY)
-            messages = choice_prompt(
-                household, notes, question, rooms_left, record.rooms_opened,
-                notes_on_the_search, eyes.days_since_each_room_was_looked_in(day),
-                step, budget, show_it_the_notes=(sensing_arm == MEMORY_GUIDED),
-                the_record_to_read=(
-                    the_log_block(eyes, question["object_id"], at_time)
-                    if reads_its_record else None),
-                ask_what_the_people_are_doing=reads_its_record)
+            if notes.how_memory_is_written in CLAIM_STORE_PLUS:
+                messages = choice_prompt(
+                    household, notes, question, rooms_left, record.rooms_opened,
+                    notes_on_the_search, eyes.days_since_each_room_was_looked_in(day),
+                    step, budget, show_it_the_notes=(sensing_arm == MEMORY_GUIDED),
+                    the_record_to_read=_the_claim_store_plus_block(
+                        notes.how_memory_is_written, eyes, question["object_id"], at_time),
+                    ask_what_the_people_are_doing=False, plainly=False)
+            else:
+                messages = choice_prompt(
+                    household, notes, question, rooms_left, record.rooms_opened,
+                    notes_on_the_search, eyes.days_since_each_room_was_looked_in(day),
+                    step, budget, show_it_the_notes=(sensing_arm == MEMORY_GUIDED),
+                    the_record_to_read=(
+                        the_log_block(eyes, question["object_id"], at_time)
+                        if reads_its_record else None),
+                    ask_what_the_people_are_doing=reads_its_record)
             # 250 UNTIL 2026-09-25 AND IT WOULD HAVE RUINED THE NEXT WAVE. Raising the `why`
             # cap from 240 to 1,200 characters made this the binding limit: 1,200 characters is
             # about 385 tokens, and 250 cut it off. A cut-off reply is not valid JSON, and the
@@ -535,7 +572,7 @@ def run_one_search(eyes: TheHouseAsSeen, household: FrozenHousehold, notes: Note
             room = rng.choice(rooms_left)
             why = "uniformly at random"
             chosen_by = "random"
-        elif sensing_arm == LAST_SEEN:
+        elif sensing_arm in THE_NO_MODEL_ARMS:
             # THE REASON COMES BACK FROM THE CHOOSER. It used to be this one string on every
             # room, so the record said "the room it was last seen in" for 1,332 guesses that
             # the last sighting had no part in - a trace that states a rule the code did not
@@ -553,7 +590,7 @@ def run_one_search(eyes: TheHouseAsSeen, household: FrozenHousehold, notes: Note
         for sighting in look.sightings:
             seen_before[(sighting["object_id"], sighting["place_id"])] = \
                 seen_before.get((sighting["object_id"], sighting["place_id"]), 0) + 1
-            _remember_where_it_was_seen(where_it_has_been, sighting["object_id"],
+            _remember_where_it_was_seen(record_into, sighting["object_id"],
                                         sighting["time"], sighting["place_id"],
                                         sighting["room"])
         here = [s for s in look.sightings if s["object_id"] == question["object_id"]]
@@ -574,7 +611,9 @@ def run_one_search(eyes: TheHouseAsSeen, household: FrozenHousehold, notes: Note
         record.answer_room = _room_of(household, found_here)
         record.confidence = 1.0
         record.parse_status = "found"
-    elif sensing_arm == LAST_SEEN:
+    elif sensing_arm in THE_NO_MODEL_ARMS:
+        if sensing_arm == LAST_SEEN_NIGHTLY:
+            _nothing_from_today(where_it_has_been, day)
         # No model: the shelf you last saw it on, which is the newest entry on its trail. The
         # trail was updated by this search's own looks, so a failed search that saw the object
         # nowhere leaves the previous sighting standing, which is the honest behaviour of the
@@ -593,16 +632,26 @@ def run_one_search(eyes: TheHouseAsSeen, household: FrozenHousehold, notes: Note
         record.n_lines_of_notes_available = was_read.n_lines_available
         record.the_read_budget_bit = was_read.budget_bit
         record.the_answer_was_told_what_the_search_ruled_out = tell_it_what_it_ruled_out
-        messages = answer_prompt(
-            household, question, was_read.text,
-            record.rooms_opened if tell_it_what_it_ruled_out else (),
-            what_it_saw_while_searching=(notes_on_the_search
-                                         if tell_it_what_it_ruled_out else ()),
-            the_record_to_read=(
-                the_log_block(eyes, question["object_id"], at_time)
-                # The same fault as at the choice step, and the same fix: the whole family
-                # reads the record, not the one arm whose name the test spelled out.
-                if notes.how_memory_is_written in THE_LOG_AND_THE_ROUTINE_FAMILY else None))
+        if notes.how_memory_is_written in CLAIM_STORE_PLUS:
+            messages = answer_prompt(
+                household, question, was_read.text,
+                record.rooms_opened if tell_it_what_it_ruled_out else (),
+                what_it_saw_while_searching=(notes_on_the_search
+                                             if tell_it_what_it_ruled_out else ()),
+                the_record_to_read=_the_claim_store_plus_block(
+                    notes.how_memory_is_written, eyes, question["object_id"], at_time),
+                plainly=False)
+        else:
+            messages = answer_prompt(
+                household, question, was_read.text,
+                record.rooms_opened if tell_it_what_it_ruled_out else (),
+                what_it_saw_while_searching=(notes_on_the_search
+                                             if tell_it_what_it_ruled_out else ()),
+                the_record_to_read=(
+                    the_log_block(eyes, question["object_id"], at_time)
+                    # The same fault as at the choice step, and the same fix: the whole family
+                    # reads the record, not the one arm whose name the test spelled out.
+                    if notes.how_memory_is_written in THE_LOG_AND_THE_ROUTINE_FAMILY else None))
         # 400 until 2026-09-25, for the same reason: CONF_SCHEMA's `reasoning` now allows 1,200
         # characters, about 385 tokens, and the location and confidence follow it.
         text, _ = client.complete(messages, CONF_SCHEMA, max_tokens=900)
@@ -660,6 +709,16 @@ def _remember_where_it_was_seen(where_it_has_been: Dict[str, List[Tuple[int, str
     trail.insert(0, (at_time, place_id, room))
 
 
+def _nothing_from_today(trail_by_object: Dict[str, List[Tuple[int, str, str]]], day: int) -> None:
+    """The nightly arm's guard: no sighting dated today may be in the list a choice reads."""
+    today_starts = day * DAY_SECONDS
+    for object_id, trail in trail_by_object.items():
+        for t, _p, _r in trail:
+            assert t < today_starts, (
+                f"{object_id}: a sighting at {t} (day {t // DAY_SECONDS}) is in the room list "
+                f"read on day {day}")
+
+
 def _the_next_room_it_was_seen_in(object_id: str, household: FrozenHousehold,
                                   where_it_has_been: Dict[str, List[Tuple[int, str, str]]],
                                   rooms_left: Sequence[str],
@@ -713,7 +772,8 @@ def _next_from_rotation(rotation: List[str], cursor: List[int],
 def answer_prompt(household: FrozenHousehold, question: dict, notes_text: str,
                   what_the_search_ruled_out: Sequence[str] = (),
                   the_record_to_read: Optional[str] = None,
-                  what_it_saw_while_searching: Sequence[str] = ()) -> List[dict]:
+                  what_it_saw_while_searching: Sequence[str] = (),
+                  plainly: Optional[bool] = None) -> List[dict]:
     """Identical across arms apart from the notes and what this search ruled out.
     Deliberately the same shape as frozen_memory_test.question_prompt.
 
@@ -729,9 +789,11 @@ def answer_prompt(household: FrozenHousehold, question: dict, notes_text: str,
     `ablation_the_notes_alone` runs the same thing with this list empty, to price
     what the immediate search evidence adds over the notes on their own.
     """
+    if plainly is None:
+        plainly = bool(the_record_to_read)
     lines = (
         (told.the_people_who_live_here(household.asked_objects, household.resident_ids)
-         + [""]) if the_record_to_read else []
+         + [""]) if plainly else []
     ) + [
         f"It is day {question['day_index']} at {hours_and_minutes(question['t_query'])}.",
         "",
@@ -768,7 +830,7 @@ def answer_prompt(household: FrozenHousehold, question: dict, notes_text: str,
         # there repeatedly at this time of day", which is a different question from how
         # sure it is, and it lives in code other people's runs depend on.
         ("Also give a number from 0 to 1 for how sure you are that the spot is right."
-         if the_record_to_read else CONF_SCALE),
+         if plainly else CONF_SCALE),
         "",
         # Said to EVERY arm now, not only the record-reading one. It used to appear for that
         # arm alone, so one arm was verbally capped on a shared field and the others were not -
@@ -776,7 +838,7 @@ def answer_prompt(household: FrozenHousehold, question: dict, notes_text: str,
         told.how_much_you_may_write(1200),
     ]
     return [{"role": "system",
-             "content": (told.ANSWERING_SYSTEM if the_record_to_read
+             "content": (told.ANSWERING_SYSTEM if plainly
                          else ANSWER_SYSTEM)},
             {"role": "user", "content": "\n".join(lines)}]
 
@@ -1032,7 +1094,10 @@ def run_one_cell(household: FrozenHousehold, how_memory_is_written: str,
     where_it_has_been: Dict[str, List[Tuple[int, str, str]]] = {}
     # The mechanical reference calls no model at all, so it writes no notes. Running the
     # nightly writer for it would spend GPU on an artifact nothing reads.
-    it_writes_notes = sensing_arm != LAST_SEEN
+    it_writes_notes = sensing_arm not in THE_NO_MODEL_ARMS
+    # The nightly arm reads `as_of_last_night` and records today's sightings into
+    # `where_it_has_been`; the copy is refreshed after each day's questions.
+    as_of_last_night: Dict[str, List[Tuple[int, str, str]]] = {}
 
     searches: List[Dict[str, Any]] = []
     per_day: List[Dict[str, Any]] = []
@@ -1058,16 +1123,25 @@ def run_one_cell(household: FrozenHousehold, how_memory_is_written: str,
         looks_before = len(eyes.looks)
         day_rows: List[OneSearch] = []
         for question in day_questions:
-            row = run_one_search(eyes, household, notes, question, sensing_arm, client,
-                                 budget, rotation, rotation_cursor, rng, movers,
-                                 seen_before, allowed_places, tell_it_what_it_ruled_out,
-                                 where_it_has_been)
+            if sensing_arm == LAST_SEEN_NIGHTLY:
+                row = run_one_search(eyes, household, notes, question, sensing_arm, client,
+                                     budget, rotation, rotation_cursor, rng, movers,
+                                     seen_before, allowed_places, tell_it_what_it_ruled_out,
+                                     as_of_last_night, the_trail_to_record_into=where_it_has_been)
+            else:
+                row = run_one_search(eyes, household, notes, question, sensing_arm, client,
+                                     budget, rotation, rotation_cursor, rng, movers,
+                                     seen_before, allowed_places, tell_it_what_it_ruled_out,
+                                     where_it_has_been)
             day_rows.append(row)
             searches.append(asdict(row))
             searches_log.write(json.dumps({"kind": "search", **asdict(row)}) + "\n")
             searches_log.flush()
         looks_today = eyes.looks[looks_before:]
         ledger = observation_accounting_for_a_day(looks_today, household)
+        if sensing_arm == LAST_SEEN_NIGHTLY:
+            # tonight's merge: the buffer of today's sightings joins the room list
+            as_of_last_night = {o: list(t) for o, t in where_it_has_been.items()}
 
         if it_writes_notes:
             renders_before = _HOW_MANY_TIMES_THE_DAY_WAS_RENDERED[0]
