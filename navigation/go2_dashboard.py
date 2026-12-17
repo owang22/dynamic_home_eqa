@@ -11,6 +11,8 @@ Then open http://localhost:8080 on this machine (or http://<this-machine-ip>:808
 import os
 os.environ.setdefault("OMP_NUM_THREADS", "2")        # numpy's thread pools otherwise grab every core
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
+import array
+import atexit
 import ipaddress
 import json
 import math
@@ -18,11 +20,13 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.parse
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
@@ -30,20 +34,26 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist
 from go2_interfaces.msg import IMU, Go2State, WebRtcReq
+try:
+    from go2_interfaces.msg import AudioData   # dog mic (driver audio patch, 11-30)
+except ImportError:
+    AudioData = None
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image, JointState, PointCloud2
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState, PointCloud2
+from std_msgs.msg import String
 from sensor_msgs_py import point_cloud2
 
 from go2_agent import AGENT_LEASE_S, BUMP_H, UNDER_TOP_MAX, Agents, check_name
-from go2_mapper import Mapper
+from go2_mapper import CLICK_MARKER_R, HINT_YAW_TOL, Mapper, marker_lineup_pose, wrap
 from go2_nav import Planner
 from go2_trail import Trail
 from go2_markers import Markers
 from go2_marker_table import MarkerTable
 from go2_examples import Examples
 from go2_history import History, sample_from
+import go2_patrol
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
 CELL = 0.1            # metres per grid cell in the top view
@@ -55,7 +65,8 @@ SPORT_TOPIC = "rt/api/sport/request"
 AVOID_TOPIC = "rt/api/obstacles_avoid/request"
 # obstacles_avoid service API ids (unitree_sdk2 ObstaclesAvoidClient)
 AVOID_SWITCH_SET, AVOID_MOVE, AVOID_USE_API = 1001, 1003, 1004
-CONTROL_NETS = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "172.17.0.0/18")]  # localhost + lab Wi-Fi/LAN
+# localhost + lab Wi-Fi/LAN + Tailscale (12-12: dog at Oliver's home; 100.64.0.0/10 = only devices on his Tailscale account)
+CONTROL_NETS = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "172.17.0.0/18", "100.64.0.0/10")]
 DRIVER_HOLD_S = 3.0        # a driver keeps control this long after their last command
 CMD = {"StopMove": 1003, "StandUp": 1004, "StandDown": 1005, "BalanceStand": 1002, "Euler": 1007}
 HEAD_MAX = math.radians(30)   # how far the body may tilt to point the camera up or down
@@ -67,9 +78,24 @@ LIMITS = (0.6, 0.3, 1.0)   # max vx, vy (m/s), yaw rate (rad/s). Below ~0.3 m/s 
 SPEEDS = {"slow": (0.3, 0.2, 0.5), "normal": (0.5, 0.25, 0.8), "fast": LIMITS}
 SPEED_FILE = "/maps/console_speed.txt"
 DEADMAN_S = 0.3            # stop if the browser stops sending moves for this long
+IDLE_LIE_S = 60.0          # Oliver 11-22: the dog stood for minutes while agents deliberated. Standing still with no
+                           # motion/posture command and no tool running for this long -> the console lies it down
+                           # (not while a person holds control). Reported in /agent/status idle_lie.
+AVOID_REASSERT_S = 1.0     # with avoidance on, the first move after this long a pause re-sends the avoid mode
 BACK_MAX = 0.25            # m/s backwards for everyone: the dog barely sees behind itself
 AVOID_DEFAULT = True       # the dog's obstacle avoidance starts on; agent motions rely on it
 NODE = None
+# Deploys (deploy_console.sh): POST /deploying stops the dog and refuses all motion until this process ends; the page
+# shows an overlay and reloads itself when it sees a new BOOT_ID. The driver has no command timeout and the dog keeps
+# the last obstacle-avoid Move velocity, so the console must stop the dog itself before it goes away (stop_dog).
+DEPLOYING = None           # {"t", "msg"} while a deploy is under way
+BOOT_ID = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+WATCHDOG = None           # last POST /watchdog from ~/oliver/go2_watchdog.py (host): {dog, for_s, ..., last_action, received_t}
+DOG_ST = {"state": None, "since": 0.0, "active_t": 0.0}
+DOG_OFF_S = 10.0          # odom older than this: the dog is off (same rule as go2_watchdog.py)
+DOG_IDLE_S = 30.0         # no motion, posture change or command for this long: idle
+MOTION_AGENT_CALLS = ("claim", "move", "turn", "look_around", "go_to", "look", "posture", "relocalize", "patrol/start", "view",
+                      "arc", "back_out")   # arc: dry runs are refused while deploying too (simpler)
 AG = None                  # agent tools and who has control (go2_agent.py)
 MAPPER = None              # lab map built from the lidar clouds (go2_mapper.py)
 EXAMPLES = None            # objects labelled by example from camera frames (go2_examples.py)
@@ -78,14 +104,64 @@ MARKERS = None             # printed ArUco markers in view (go2_markers.py)
 MARKER_TABLE = None        # where they are on the map (go2_marker_table.py): re-anchors the pose
 TRAIL = None               # camera frames along the way, with map poses (go2_trail.py)
 AGENT_CALLS = ("claim", "release", "stop", "say", "status", "move", "turn", "photo", "look_around", "go_to", "look",
-               "posture", "relocalize")
+               "posture", "relocalize", "patrol/start", "patrol/stop", "view", "arc", "margins", "back_out")
+PATROLS = None             # patrol envelope, monitor and patrol files (go2_patrol.Patrols)
+PRIOR_DIR = os.path.join("/maps", f"{os.environ.get('MAP_NAME', 'lab')}_prior")   # Oliver's driving prior (11-21)
 
 REC_DIR = "/recordings"
 REC_TOPICS = {"camera": ["/camera/image_raw", "/camera/camera_info"],
               "lidar": ["/point_cloud2"],
-              "pose": ["/odom", "/imu", "/tf", "/tf_static", "/joint_states", "/go2_states"]}
+              "pose": ["/odom", "/imu", "/tf", "/tf_static", "/joint_states", "/go2_states",
+                       "/go2/motor_temps",      # motor temperatures (patch_driver_motor_temps.sh; absent without it)
+                       "/go2/lowstate_fast", "/go2/sport_fast"],   # full-rate state for collision detection
+                       # (driver_patches/patch_driver_fast_state.sh; absent without it)
+              # RealSense L515 on the dog (l515_go2_pi4_bridge receiver, may be off). Colour as the Pi's JPEG, depth
+              # as raw 16-bit mm; /go2/l515/points and the raw colour image are left out (rebuilt from these).
+              "l515": ["/go2/l515/color/image_raw/compressed", "/go2/l515/color/camera_info",
+                       "/go2/l515/depth/image_raw", "/go2/l515/depth/camera_info"]}
+L515_URL = os.environ.get("GO2_L515_URL", "http://127.0.0.1:8081")   # the bridge's page: frames + status.json
+AGENT_CHAT_URL = os.environ.get("GO2_AGENT_CHAT_URL", "http://127.0.0.1:8091")   # go2_agent_chat.py on the host
+L515_VIEW_HZ = 4.0         # console L515 panel refresh while someone is looking at it
 REC_MIN_FREE_GB = 20       # refuse to start below this, stop automatically below half of it
 HOST_UID = 1000            # recordings are handed to the host user when they finish
+
+# Automatic run recording (AutoRecorder below): every session with the dog is saved, whoever sets it up.
+# Off switch: GO2_AUTO_REC=0 in the container's environment (or `docker exec -e`), default on.
+AUTO_REC = os.environ.get("GO2_AUTO_REC", "1").strip().lower() not in ("0", "false", "off", "no")
+AUTO_REC_IDLE_S = float(os.environ.get("GO2_AUTO_REC_IDLE_S", 240))  # no motion and no commands this long: stop
+AUTO_REC_FRESH_S = 2.0     # /go2_states and camera both newer than this: the dog is connected
+AUTO_REC_LOST_S = 15.0     # no /go2_states for this long: the dog disconnected
+AUTO_REC_MIN_FREE_GB = 50  # don't start below this; stop cleanly below AUTO_REC_MIN_FREE_GB - 5
+AUTO_REC_MOVE = (0.08, 0.15)   # odom speed m/s, turn rad/s above which the dog counts as moving
+AUTO_REC_POSTURE_M = 0.05  # body height change (standing up, lying down) that counts as activity
+AUTO_REC_JPEG_Q = 80       # camera saved as full-size JPEG (~80 KB/frame) instead of raw 2.7 MB frames
+# The L515 topics are always listed: ros2 bag record subscribes to each listed topic whenever it appears (polls
+# discovery), so an L515 that is off or starts mid-session neither blocks nor delays the Go2 topics; its topics are
+# simply missing from the bag (tested 2026-11-16). Measured with the L515 at ~8 Hz: depth 614 KB -> ~207 KB per
+# frame with zstd, colour JPEG ~46 KB: about +7.6 GB/hour (~9 GB/hour at its 10 Hz max) on top of the Go2's ~4.
+CMD_LOG_TOPIC = "/go2/cmd_log"   # std_msgs/String JSON, one per command the console sends or refuses (cheetah 11-26)
+LINK_TOPIC = "/go2/link_quality"
+AUTO_REC_TOPICS = (["/camera/image_raw/compressed", "/camera/camera_info", "/point_cloud2", CMD_LOG_TOPIC, LINK_TOPIC]
+                   + REC_TOPICS["pose"] + REC_TOPICS["l515"]
+                   + ["/go2/audio"])   # 11-30: dog mic, 48 kHz mono s16 (patch_driver_audio.sh), Oliver OK
+# 12-12 (Oliver, IRB): bags keep only FACE-BLURRED camera images. privacy/face_blur_node.py (started by
+# run_go2_keys.sh) publishes them; if it is not running, the bag has no camera images at all (never the raw ones).
+# GO2_BLUR_REC=0 in the container's environment records the raw topics as before.
+BLUR_REC = os.environ.get("GO2_BLUR_REC", "1").strip().lower() not in ("0", "false", "off", "no")
+BLUR_TOPICS = {"/camera/image_raw/compressed": "/camera/image_blurred/compressed",
+               "/go2/l515/color/image_raw/compressed": "/go2/l515/color/image_blurred/compressed"}
+
+
+def blur_topics(tl):
+    return [BLUR_TOPICS.get(t, t) for t in tl] if BLUR_REC else list(tl)
+
+
+AUTO_REC_TOPICS = blur_topics(AUTO_REC_TOPICS)
+# zstd per message shrinks lidar clouds ~5x. rosbag2's compression queue defaults to 1 and then drops messages
+# (most clouds were lost in a replay test), so give it room and two threads.
+AUTO_REC_ARGS = ["--compression-mode", "message", "--compression-format", "zstd",
+                 "--compression-queue-size", "200", "--compression-threads", "2"]
+AUTO_INDEX = "auto_index.jsonl"   # one line per finished auto session, in REC_DIR
 
 
 class Recorder:
@@ -94,31 +170,52 @@ class Recorder:
     def __init__(self):
         self.proc, self.name, self.groups, self.started = None, None, [], 0.0
         self.size, self.size_t, self.by, self.error = 0, 0.0, None, None
+        self.auto = False          # True while the running recording belongs to AutoRecorder
         self.lock = threading.Lock()
 
     def free_gb(self):
         return shutil.disk_usage(REC_DIR).free / 1e9
 
-    def start(self, groups, by):
+    def running(self):
+        return bool(self.proc and self.proc.poll() is None)
+
+    def start(self, groups, by, auto=None):
+        """Manual: groups from REC_TOPICS. auto={"name": bag path under REC_DIR, "topics": [...], "args": [...],
+        "min_free": GB} is AutoRecorder's session: same recorder, its own topics and bag options."""
         with self.lock:
             if self.proc and self.proc.poll() is None:
+                if self.auto and not auto:
+                    return "Auto recording is already saving this session; press Stop recording first for a manual one"
                 return "Already recording"
-            groups = [g for g in REC_TOPICS if g in groups]
-            if not any(g in groups for g in ("camera", "lidar")):
-                return "Choose camera, lidar or both in Settings"
-            if self.free_gb() < REC_MIN_FREE_GB:
-                return f"Less than {REC_MIN_FREE_GB} GB free on disk"
-            self.name = time.strftime("go2_%Y%m%d_%H%M%S_") + "_".join(g for g in groups if g != "pose")
-            topics = " ".join(t for g in groups for t in REC_TOPICS[g])
+            if auto:
+                groups, extra, topics = ["camera", "lidar", "pose", "l515"], " ".join(auto.get("args", [])), " ".join(auto["topics"])
+                if self.free_gb() < auto.get("min_free", REC_MIN_FREE_GB):
+                    return f"Less than {auto.get('min_free', REC_MIN_FREE_GB)} GB free on disk"
+                self.name = auto["name"]
+            else:
+                groups = [g for g in REC_TOPICS if g in groups]
+                if not any(g in groups for g in ("camera", "lidar", "l515")):
+                    return "Choose camera, lidar or L515 in Settings"
+                if self.free_gb() < REC_MIN_FREE_GB:
+                    return f"Less than {REC_MIN_FREE_GB} GB free on disk"
+                self.name = time.strftime("go2_%Y%m%d_%H%M%S_") + "_".join(g for g in groups if g != "pose")
+                # 12-03 (Oliver): manual bags are saved like auto ones: zstd per message, camera as the console's
+                # full-size JPEG (raw frames were 2.7 MB each), plus the mic and the command log, which they lacked.
+                tl = [("/camera/image_raw/compressed" if t == "/camera/image_raw" else t) for g in groups for t in REC_TOPICS[g]]
+                tl += [t for t in (CMD_LOG_TOPIC, LINK_TOPIC, "/go2/audio") if t not in tl]
+                tl = blur_topics(tl)   # 12-12: blurred camera images only (see BLUR_REC)
+                extra, topics = " ".join(AUTO_REC_ARGS), " ".join(tl)
+                print(f"manual recording {self.name} started by {by}: {topics}", flush=True)
             env = dict(os.environ, HOME="/tmp", ROS_LOG_DIR="/tmp/roslog_rec")
             # Runs as root like the driver: ROS's shared-memory transport delivers nothing between
             # different users, so a recorder running as the host user saved empty bags.
             self.proc = subprocess.Popen(
                 ["bash", "-c", "source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash"
-                 f" && exec ros2 bag record -o {REC_DIR}/{self.name} {topics}"],
+                 f" && exec ros2 bag record {extra} -o {REC_DIR}/{self.name} {topics}"],
                 env=env, stdout=subprocess.DEVNULL, stderr=open("/tmp/rec.log", "w"))
             self.handed = False
             self.groups, self.started, self.size, self.by, self.error = groups, time.time(), 0, by, None
+            self.auto = bool(auto)
             return None
 
     def stop(self):
@@ -165,20 +262,407 @@ class Recorder:
                  for n in os.listdir(REC_DIR) if os.path.isdir(os.path.join(REC_DIR, n))),
                 key=lambda x: x["name"], reverse=True)[:8]
             self._free = round(self.free_gb())
-        return {"running": running, "name": self.name, "groups": self.groups, "by": self.by,
+        return {"running": running, "auto": running and self.auto, "name": self.name, "groups": self.groups, "by": self.by,
                 "secs": round(now - self.started) if running else 0, "mb": round(self.size / 1e6, 1),
                 "error": self.error, "past": getattr(self, "_past", []), "free_gb": getattr(self, "_free", None)}
 
 
+
+
+def _trim_snapshot(snap):
+    """The console state for a session's events.jsonl: what /events streams, minus the bulky parts (lidar cells,
+    localization history, photos, notes) and minus who is driving (not needed for the dataset)."""
+    out = {}
+    for k, v in snap.items():
+        if k == "live":
+            continue
+        if v and k == "cloud":
+            v = {"frame": v.get("frame"), "n_total": v.get("n_total"), "floor_z": v.get("floor_z"),
+                 "obs_cells": len(v.get("obs") or [])}
+        elif v and k == "loc":
+            v = {kk: vv for kk, vv in v.items() if kk not in ("events", "track", "marker")}
+        elif v and k == "motors":     # integer temps in the /joint_states order (FL, FR, RL, RR x hip, thigh, calf)
+            v = {kk: v.get(kk) for kk in ("temps", "max", "hottest", "level", "err", "stale")}
+        elif v and k == "agents":
+            v = {"call": (v.get("current") or {}).get("call")}
+        elif v and k == "control":
+            v = {kk: vv for kk, vv in v.items() if kk not in ("driver", "driver_ip", "speeds")}
+        elif v and k == "rec":
+            v = {kk: v.get(kk) for kk in ("running", "auto", "name", "mb", "free_gb")}
+        elif v and k == "audio":      # the bag has the full audio; keep only the loudest window of the last second
+            w = v.get("w") or []
+            v = {"rms_max": max((x[1] for x in w), default=None), "x_max": max((x[2] for x in w), default=None)}
+        out[k] = v
+    return out
+
+
+def _bag_counts(bag):
+    """{topic: message count} from a finished bag's metadata.yaml, or None (no metadata: still open or crashed)."""
+    try:
+        import yaml
+        with open(os.path.join(bag, "metadata.yaml")) as fh:
+            info = yaml.safe_load(fh)["rosbag2_bagfile_information"]
+        return {t["topic_metadata"]["name"]: int(t["message_count"]) for t in info["topics_with_message_count"]}
+    except Exception:
+        return None
+
+
+def _chown_tree(path):
+    for d, _, files in os.walk(path):
+        for f in [d] + [os.path.join(d, x) for x in files]:
+            try:
+                os.chown(f, HOST_UID, HOST_UID)
+            except OSError:
+                pass
+
+
+class AutoRecorder:
+    """Saves every session with the dog, whoever sets it up (Oliver, lab board #50, 2026-11-08).
+
+    Starts when the console has both /go2_states and camera frames after a connect. Stops when the dog disconnects
+    (no /go2_states for AUTO_REC_LOST_S), after AUTO_REC_IDLE_S with no motion and no commands (standing still or
+    lying down), or cleanly when free disk drops below min_free - 5 GB (and won't start below min_free). A new
+    connect, or activity after an idle stop, starts a new session.
+    Each session is REC_DIR/auto_YYYYMMDD_HHMMSS/ holding bag/ (the Recorder's ros2 bag: camera as JPEG, lidar,
+    pose topics, zstd per message) and events.jsonl (console state once a second plus discrete events; no driver
+    identity). REC_DIR/auto_index.jsonl gets one line per finished session, with the topics actually recorded (message
+    counts from the bag's metadata) and whether the L515 was there.
+    With the manual Record button: Stop recording during an auto session ends it and pauses auto recording until the
+    dog reconnects; Record during an auto session is refused (no double recording); while a manual recording runs
+    auto recording waits, and resumes after it if the dog is active.
+    """
+
+    def __init__(self, rec, enabled=AUTO_REC, idle_s=AUTO_REC_IDLE_S, min_free=AUTO_REC_MIN_FREE_GB, rec_dir=None):
+        self.rec, self.enabled, self.idle_s, self.min_free = rec, enabled, idle_s, min_free
+        self.rec_dir = rec_dir or REC_DIR
+        self.connected, self.paused, self.disk_low = False, False, False
+        self.last_active, self.retry_at, self.height = 0.0, 0.0, None
+        self.session = None        # {"name", "dir", "start", "fh"}
+        self.last = None           # the previous session's index line
+        self.events = deque(maxlen=12)
+        self.loc_seq, self.agent_t = None, 0.0
+        self.lock = threading.RLock()
+
+    # ---------- state machine (one tick a second) ----------
+    def tick(self, now, sig, snap=None):
+        """sig: state_age, camera_age (s), vel [vx, vy, wz] or None, cmd_age (s since the last motion command),
+        body_height (m) or None, free_gb. snap: callable giving the console snapshot, for events.jsonl."""
+        with self.lock:
+            self._tick(now, sig)
+            if self.session and snap:
+                self._write_state(now, snap())
+
+    def _tick(self, now, sig):
+        st_age, cam_age = sig.get("state_age", 1e9), sig.get("camera_age", 1e9)
+        if not self.connected and st_age < AUTO_REC_FRESH_S and cam_age < AUTO_REC_FRESH_S:
+            self.connected, self.paused, self.disk_low, self.height = True, False, False, None
+            self.last_active = now
+            self._event(now, "connected")
+        elif self.connected and st_age > AUTO_REC_LOST_S:
+            self.connected = False
+            self._event(now, "disconnected")
+            if self.session:
+                self._stop(now, "disconnected")
+        if self.connected:
+            v, h = sig.get("vel"), sig.get("body_height")
+            active = sig.get("cmd_age", 1e9) < 2.0
+            if v and (math.hypot(v[0], v[1]) > AUTO_REC_MOVE[0] or abs(v[2]) > AUTO_REC_MOVE[1]):
+                active = True
+            if h is not None:
+                if self.height is None:
+                    self.height = h
+                elif abs(h - self.height) > AUTO_REC_POSTURE_M:     # stood up or lay down (also from the app/remote)
+                    self.height, active = h, True
+            if active:
+                self.last_active = now
+        if self.session and sig.get("l515_live"):
+            self.session["l515_seen"] = True
+        free = sig.get("free_gb")
+        if self.session:
+            if not (self.rec.running() and self.rec.auto):
+                self._stop(now, "recorder_exited" + (f": {self.rec.error}" if self.rec.error else ""))
+                self.retry_at = now + 60.0          # don't spin on a recorder that keeps failing
+            elif free is not None and free < self.min_free - 5:
+                self._stop(now, f"disk_low: {free:.0f} GB free")
+                self.disk_low = True
+            elif now - self.last_active > self.idle_s:
+                lying = sig.get("body_height") is not None and sig["body_height"] < 0.18   # go2_agent.MIN_BODY_H
+                self._stop(now, "lying_down" if lying else "idle")
+        elif (self.enabled and self.connected and not self.paused and now >= self.retry_at
+              and now - self.last_active <= self.idle_s and not self.rec.running()):
+            if free is not None and free < self.min_free:
+                if not self.disk_low:
+                    self._event(now, "not_started", reason=f"disk_low: {free:.0f} GB free, need {self.min_free}")
+                    self.disk_low = True
+            else:
+                self.disk_low = False
+                self._start(now)
+
+    def _start(self, now):
+        name = time.strftime("auto_%Y%m%d_%H%M%S", time.localtime(now))
+        d = os.path.join(self.rec_dir, name)
+        try:
+            os.makedirs(d, exist_ok=True)
+            fh = open(os.path.join(d, "events.jsonl"), "a")
+        except OSError as e:
+            self._event(now, "not_started", reason=str(e))
+            self.retry_at = now + 60.0
+            return
+        err = self.rec.start([], "auto", auto={"name": f"{name}/bag", "topics": AUTO_REC_TOPICS,
+                                               "args": AUTO_REC_ARGS, "min_free": self.min_free})
+        if err:
+            fh.close()
+            shutil.rmtree(d, ignore_errors=True)
+            self._event(now, "not_started", reason=err)
+            self.retry_at = now + 60.0
+            return
+        self.session = {"name": name, "dir": d, "start": now, "fh": fh, "l515_seen": False}
+        self.loc_seq, self.agent_t = None, now
+        self._event(now, "auto_rec_start", session=name, topics=AUTO_REC_TOPICS)
+
+    def _stop(self, now, reason):
+        s = self.session
+        if self.rec.running() and self.rec.auto:
+            self.rec.stop()                 # SIGINT: rosbag2 finishes its metadata
+        self.rec.auto = False
+        self._event(now, "auto_rec_stop", session=s["name"], reason=reason)
+        self.session = None
+        try:
+            s["fh"].close()
+        except OSError:
+            pass
+        _chown_tree(s["dir"])
+        self.last = self._index(s["name"], s["start"], now, reason, self.rec.dir_size(s["dir"]) if os.path.isdir(s["dir"]) else 0,
+                                l515_seen=s.get("l515_seen"))
+
+    def _index(self, name, start, end, reason, size, l515_seen=None):
+        counts = _bag_counts(os.path.join(self.rec_dir, name, "bag"))
+        if counts is not None:     # what the bag really holds; listed topics that never published are absent
+            l515 = any(counts.get(t) for t in REC_TOPICS["l515"])
+        else:
+            l515 = l515_seen
+        line = {"name": name, "start": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(start)),
+                "end": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(end)), "start_t": round(start, 2),
+                "end_t": round(end, 2), "secs": round(end - start), "reason": reason, "bytes": size,
+                "gb": round(size / 1e9, 3), "gb_per_hour": round(size / 1e9 * 3600 / (end - start), 2) if end - start > 60 else None,
+                "topics": AUTO_REC_TOPICS, "topics_recorded": sorted(t for t, n in counts.items() if n) if counts else None,
+                "msg_counts": counts, "l515": l515,
+                "camera": f"jpeg q{AUTO_REC_JPEG_Q}", "bag_compression": "zstd per message"}
+        p = os.path.join(self.rec_dir, AUTO_INDEX)
+        try:
+            with open(p, "a") as fh:
+                fh.write(json.dumps(line) + "\n")
+            os.chown(p, HOST_UID, HOST_UID)
+        except OSError as e:
+            print(f"[autorec] could not write {p}: {e}", flush=True)
+        return line
+
+    def _event(self, now, kind, **kw):
+        e = {"t": round(now, 2), "at": time.strftime("%H:%M:%S", time.localtime(now)), "event": kind, **kw}
+        self.events.append(e)
+        print(f"[autorec] {json.dumps(e)}", flush=True)
+        if self.session:
+            self._write({"kind": "event", **e})
+
+    def _write(self, obj):
+        try:
+            self.session["fh"].write(json.dumps(obj, default=str) + "\n")
+            self.session["fh"].flush()
+        except (OSError, ValueError):
+            pass
+
+    def _write_state(self, now, snap):
+        """Console state once a second, plus new line-up events and agent calls since the last line."""
+        loc = snap.get("loc") or {}
+        evs = loc.get("events") or []
+        if self.loc_seq is None:                      # only events from this session on
+            self.loc_seq = max((e.get("seq", 0) for e in evs), default=0)
+        for e in evs:
+            if e.get("seq", 0) > self.loc_seq:
+                self._write({"kind": "loc_event", **e})
+        self.loc_seq = max([self.loc_seq] + [e.get("seq", 0) for e in evs])
+        for e in (snap.get("agents") or {}).get("log") or []:
+            if e.get("t", 0) > self.agent_t:
+                self._write({"kind": "agent_call", **{k: v for k, v in e.items() if k != "client"}})
+                self.agent_t = e["t"]
+        self._write({"kind": "state", "t": round(now, 2), **_trim_snapshot(snap)})
+
+    # ---------- console hooks ----------
+    def user_stop(self, now=None):
+        """A person pressed Stop recording during an auto session: end it, no auto recording until a reconnect."""
+        with self.lock:
+            if self.session:
+                self._stop(now or time.time(), "stopped_by_user")
+                self.paused = True
+                self._event(now or time.time(), "paused_until_reconnect")
+            else:
+                self.rec.stop()
+
+    def shutdown(self):
+        with self.lock:
+            if self.session:
+                self._stop(time.time(), "console_stopped")
+
+    def recover(self):
+        """At console start: index sessions that a crash or kill left without an index line."""
+        p = os.path.join(self.rec_dir, AUTO_INDEX)
+        try:
+            done = {json.loads(x)["name"] for x in open(p) if x.strip()}
+        except (OSError, ValueError, KeyError):
+            done = set()
+        try:
+            names = sorted(n for n in os.listdir(self.rec_dir) if n.startswith("auto_") and os.path.isdir(os.path.join(self.rec_dir, n)))
+        except OSError:
+            return
+        for n in names:
+            if n in done:
+                continue
+            d = os.path.join(self.rec_dir, n)
+            try:
+                start = time.mktime(time.strptime(n, "auto_%Y%m%d_%H%M%S"))
+            except ValueError:
+                continue
+            end = max([os.path.getmtime(os.path.join(a, f)) for a, _, fs in os.walk(d) for f in fs] + [start])
+            _chown_tree(d)
+            self.last = self._index(n, start, end, "console_ended_unexpectedly", self.rec.dir_size(d))
+
+    def status(self):
+        """For /state.json and /events (rec.auto_info). Lock-free so a stopping recorder never stalls the console."""
+        s, now = self.session, time.time()
+        if not self.enabled:
+            state = "off"
+        elif s:
+            state = "recording"
+        elif not self.connected:
+            state = "waiting_for_dog"
+        elif self.paused:
+            state = "paused_until_reconnect"
+        elif self.disk_low:
+            state = "disk_low"
+        elif self.rec.running():
+            state = "manual_recording"
+        else:
+            state = "idle"
+        return {"enabled": self.enabled, "state": state, "session": s and s["name"],
+                "secs": round(now - s["start"]) if s else 0,
+                "idle_s": round(now - self.last_active) if self.connected else None,
+                "idle_limit_s": self.idle_s, "min_free_gb": self.min_free, "last": self.last,
+                "events": list(self.events)[-6:]}
+
+
 REC = Recorder()
+AUTO = AutoRecorder(REC)
 
 lock = threading.Lock()
-latest = {"imu": None, "odom": None, "state": None, "joints": None, "cloud": None,
+# Motor temperatures (/go2/motor_temps from patch_driver_motor_temps.sh). Neither the SDK nor the driver documents the
+# Go2's over-temperature limits, so these are our own: warn at 60 degC, hot at 70 (2026-11-18: the dog collapsed by itself
+# after standing 8 min, most likely motor over-temperature protection).
+MOTOR_WARN_C = 60
+MOTOR_HOT_C = 70
+MOTOR_STALE_S = 10.0
+latest = {"motors": None, "imu": None, "odom": None, "state": None, "joints": None, "cloud": None,
           "map": None, "map_pose": None, "stamps": {}}
 map_png = {"data": None}         # latest lab map as PNG, for /map.png
 jpeg = {"data": None, "t": 0.0}
 full = {"img": None, "t": 0.0}   # latest camera frame at full size, for /frame.jpg
+blurred = {"img": None, "t": 0.0}
 jpeg_cond = threading.Condition()
+
+
+class L515View:
+    """The RealSense L515 for the console, read from the bridge's page (L515_URL, l515_go2_pi4_bridge/web.py) so the
+    console needs no extra ROS subscriptions and remote viewers only need port 8080. status.json is polled once a
+    second (for /state.json l515 and the auto recorder); colour and colourised depth frames are fetched at
+    L515_VIEW_HZ only while a browser asked for them in the last 10 s (/l515/color.jpg, /l515/depth.jpg)."""
+
+    KINDS = ("color", "depth")
+
+    def __init__(self, url=L515_URL):
+        self.url = url.rstrip("/")
+        self.cond = threading.Condition()
+        self.frames = {k: (None, 0.0) for k in self.KINDS}     # kind -> (jpeg bytes, frame time)
+        self.wanted = {k: 0.0 for k in self.KINDS}             # kind -> last time a browser asked
+        self.st = {"online": False, "fps": None, "age_s": None, "bridge": False}
+
+    def start(self):
+        threading.Thread(target=self._status_loop, daemon=True).start()
+        for k in self.KINDS:
+            threading.Thread(target=self._frame_loop, args=(k,), daemon=True).start()
+        return self
+
+    def _get(self, path, timeout):
+        import urllib.request
+        with urllib.request.urlopen(self.url + path, timeout=timeout) as r:
+            return r.status, r.read(), r.headers
+
+    def _status_loop(self):
+        while True:
+            try:
+                _, body, _ = self._get("/status.json", 1.5)
+                c = json.loads(body).get("camera") or {}
+                age = c.get("age")
+                self.st = {"online": bool(c.get("live")), "fps": c.get("fps"),
+                           "age_s": round(age, 1) if age is not None else None, "bridge": True,
+                           "depth": c.get("depth"), "color": c.get("color")}
+            except Exception:
+                self.st = {"online": False, "fps": None, "age_s": None, "bridge": False}
+            time.sleep(1.0)
+
+    def _frame_loop(self, kind):
+        after = 0.0
+        while True:
+            t0 = time.time()
+            if t0 - self.wanted[kind] > 10 or not self.st["online"]:
+                time.sleep(0.5)
+                continue
+            try:
+                code, body, hdr = self._get(f"/{kind}.jpg?after={after!r}", 6)   # the bridge waits up to 5 s
+                if code == 200 and body:
+                    after = float(hdr.get("X-Frame-T") or time.time())
+                    with self.cond:
+                        self.frames[kind] = (body, after)
+                        self.cond.notify_all()
+            except Exception:
+                after = 0.0
+                time.sleep(1.0)
+            time.sleep(max(0.0, 1.0 / L515_VIEW_HZ - (time.time() - t0)))
+
+    def frame(self, kind, after, wait=3.0):
+        """Newest frame newer than `after`, waiting up to `wait` s; (None, 0) if none."""
+        self.wanted[kind] = time.time()
+        with self.cond:
+            self.cond.wait_for(lambda: self.frames[kind][1] > after, timeout=wait)
+            data, t = self.frames[kind]
+        return (data, t) if data is not None and t > after else (None, 0.0)
+
+    def status(self):
+        return {k: self.st.get(k) for k in ("online", "fps", "age_s", "bridge", "depth", "color")}
+
+    def passthrough(self, path, timeout=7):
+        """GET path on the bridge page: (status, body, headers), or (None, None, None) if it is not running."""
+        import urllib.error
+        try:
+            return self._get(path, timeout)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers
+        except Exception:
+            return None, None, None
+
+    @staticmethod
+    def embed(page):
+        """The bridge page for the console panel: its fetches under /l515/, no header, no Record box, compact grid."""
+        page = page.replace("fetch('/", "fetch('/l515/")
+        css = ("<style>header{display:none}section:has(#recBtn){display:none}"
+               "main{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))!important;gap:6px!important;padding:0!important}"
+               "section{padding:6px!important}body{background:transparent}</style>")
+        # hold the page's frame fetches while the console's panel is being dragged (no flicker; resumes on drop)
+        hold = ("<script>(()=>{const f=window.fetch.bind(window);window.fetch=async(...a)=>{"
+                "const w=()=>new Promise(r=>setTimeout(r,100));while(parent!==window&&parent.__DRAG)await w();"
+                "const res=await f(...a);while(parent!==window&&parent.__DRAG)await w();return res}})()</script>")
+        return page.replace("</head>", css + hold + "</head>", 1)
+
+
+L515 = L515View()
 
 
 def r(x, n=3):
@@ -195,6 +679,15 @@ class Collector(Node):
         self.create_subscription(JointState, "/joint_states", self.on_joints, q)
         self.create_subscription(PointCloud2, "/point_cloud2", self.on_cloud, q)
         self.create_subscription(Image, "/camera/image_raw", self.on_image, q)
+        self.create_subscription(String, "/go2/motor_temps", self.on_motors, 10)
+        self._aud = deque(maxlen=100)            # (t, rms) of the last 1 s of 10 ms mic windows: onset baseline
+        if AudioData is not None:
+            self.create_subscription(AudioData, "/go2/audio", self.on_audio, 10)
+        # L515 raw depth/colour/camera_info and the dog camera_info, kept briefly for /agent/view (read-only)
+        types = {"Image": Image, "CompressedImage": CompressedImage, "CameraInfo": CameraInfo}
+        for kind, typ, topic in go2_patrol.L515_TOPICS:
+            self.create_subscription(types[typ], topic, lambda m, k=kind: PATROLS and PATROLS.l515.on(k, m), q)
+        self._mlost = None
         self.create_timer(0.2, self.update_map_pose)
         self.create_timer(0.25, self.marker_fix_tick)
         self.create_timer(2.0, self.refresh_map)
@@ -203,7 +696,11 @@ class Collector(Node):
         self._map_key = None
         self.last_cloud = 0.0
         self.vel_pub = self.create_publisher(Twist, "cmd_vel_out", 10)
+        self.jpeg_pub = self.create_publisher(CompressedImage, "/camera/image_raw/compressed", 10)  # auto recording
+        self.create_subscription(CompressedImage, "/camera/image_blurred/compressed", self.on_blurred, 2)
+        self.last_cmd = 0.0      # monotonic time of the last motion/posture command: AutoRecorder's idle check
         self.req_pub = self.create_publisher(WebRtcReq, "webrtc_req", 10)
+        self.cmd_pub = self.create_publisher(String, CMD_LOG_TOPIC, 50)   # every command sent (cheetah 11-26)
         self.moving, self.last_move = False, 0.0
         self.avoid = False
         self.head = 0.0          # camera tilt from body pitch, rad, + = looking up
@@ -216,6 +713,42 @@ class Collector(Node):
         self.driver, self.driver_ip, self.driver_t = None, None, 0.0
         self.create_timer(0.05, self.deadman)
         self._sync = self.create_timer(2.0, self.sync_avoid)
+        self.idle_lie = None     # last automatic lie-down {t, idle_s, owner}
+        self._idle_busy = False
+        self.create_timer(1.0, self.idle_lie_tick)
+
+    def idle_lie_tick(self):
+        """Lie the dog down after IDLE_LIE_S standing still with no command (any agent, any patrol; not a person)."""
+        if self._idle_busy or DEPLOYING or AG is None:
+            return
+        now = time.monotonic()
+        with lock:
+            st, odom, stamps = latest.get("state"), latest.get("odom"), dict(latest["stamps"])
+        if not st or time.time() - stamps.get("state", 0.0) > 2.0 or (st.get("body_height") or 0.0) < 0.20:
+            return
+        if odom and (abs(odom["vel"][0]) > 0.03 or abs(odom["vel"][2]) > 0.05):
+            return
+        idle = now - max(self.last_cmd, getattr(AG, "last_motion", 0.0) or 0.0)
+        if idle < IDLE_LIE_S or AG.current is not None:
+            return
+        o = AG.owner_now()
+        if o and o["kind"] == "human":
+            return
+        if not AG.busy.acquire(blocking=False):   # a tool is starting: leave it alone
+            return
+        self._idle_busy = True
+
+        def lie():
+            try:
+                self.action("lie", src="console:idle_lie")
+                self.idle_lie = {"t": round(time.time(), 1), "idle_s": round(idle, 1),
+                                 "owner": None if not o else o.get("client"),
+                                 "why": f"standing still with no command for {IDLE_LIE_S:.0f} s (saves battery and motor heat)"}
+                print(f"[idle] lay the dog down: {self.idle_lie}", flush=True)
+            finally:
+                AG.busy.release()
+                self._idle_busy = False
+        threading.Thread(target=lie, daemon=True, name="idle-lie").start()
 
     def sync_avoid(self):
         """Once at startup: turn the dog's obstacle avoidance on (the console's default), so its
@@ -232,7 +765,8 @@ class Collector(Node):
     def send(self, name):
         self.req(CMD[name], SPORT_TOPIC, "", 1 if name == "StopMove" else 0)
 
-    def stop(self):
+    def stop(self, src=None):
+        self.log_cmd("stop", src=src, outcome="sent")
         if self.avoid:
             self.req(AVOID_MOVE, AVOID_TOPIC, {"x": 0.0, "y": 0.0, "yaw": 0.0, "mode": 0}, 1)
         self.send("StopMove")
@@ -244,7 +778,11 @@ class Collector(Node):
 
     def look(self, rad):
         """Tilt the body so the camera looks up (+) or down (-); only while standing still."""
+        if DEPLOYING:
+            return
         self.head = max(-HEAD_MAX, min(HEAD_MAX, float(rad)))
+        self.log_cmd("look", look_deg=round(math.degrees(self.head), 1), outcome="sent")
+        self.last_cmd = time.monotonic()
         self.moving = False
         self.send("BalanceStand")
         time.sleep(0.1)
@@ -258,9 +796,33 @@ class Collector(Node):
         self.driver, self.driver_ip, self.driver_t = client, ip, now
         return True
 
+    def log_cmd(self, kind, src=None, **f):
+        """Publish one command record on CMD_LOG_TOPIC (std_msgs/String JSON; in the auto recordings). Never raises:
+        logging must not break control (11-22 lesson)."""
+        try:
+            if src is None:
+                cur = AG.current if AG else None
+                src = (f"agent:{cur['client']}:{cur['call']}" if cur else
+                       f"human:{self.driver}@{self.driver_ip}" if self.driver else "console")
+            d = {"t": round(time.time(), 3), "kind": kind, "src": src, "avoid": self.avoid, "speed": self.speed}
+            d.update(f)
+            self.cmd_pub.publish(String(data=json.dumps(d)))
+        except Exception as e:
+            print(f"[cmd_log] {type(e).__name__}: {e}", flush=True)
+
     def move(self, x, y, z):
+        if DEPLOYING:            # backstop for agent loops still running: no motion while deploying
+            self.moving = False
+            self.log_cmd("move", requested=[x, y, z], outcome="dropped: deploying")
+            return
+        req = [x, y, z]
         x, y, z = (max(-l, min(l, float(v))) for v, l in zip((x, y, z), SPEEDS[self.speed]))
         x = max(-BACK_MAX, x)
+        self.log_cmd("move", requested=[round(float(v), 3) for v in req], sent=[round(x, 3), round(y, 3), round(z, 3)],
+                     via="avoid service" if self.avoid else "cmd_vel", outcome="sent")
+        if self.avoid and time.monotonic() - getattr(self, "last_cmd", 0.0) > AVOID_REASSERT_S:
+            self.reassert_avoid()
+        self.last_cmd = time.monotonic()
         if self.head and (x or y or z):     # level off before walking
             self.head = 0.0
             self.send_head()
@@ -273,7 +835,17 @@ class Collector(Node):
             self.vel_pub.publish(t)
         self.moving, self.last_move = True, time.monotonic()
 
+    def reassert_avoid(self):
+        """Re-send "avoidance on, take remote commands from the API" before the first move after a pause. Oliver
+        (11-21): the console couldn't drive with avoidance on after a takeover/STOP, only with it off. A StopMove
+        may drop the avoid service out of API-command mode; it was only set once at startup (sync_avoid)."""
+        self.req(AVOID_SWITCH_SET, AVOID_TOPIC, {"enable": True})
+        time.sleep(0.05)
+        self.req(AVOID_USE_API, AVOID_TOPIC, {"is_remote_commands_from_api": True})
+        time.sleep(0.05)
+
     def set_avoid(self, on):
+        self.log_cmd("avoid", on=bool(on), outcome="sent")
         self.moving = False
         self.stop()
         self.avoid = bool(on)
@@ -281,10 +853,37 @@ class Collector(Node):
         time.sleep(0.2)
         self.req(AVOID_USE_API, AVOID_TOPIC, {"is_remote_commands_from_api": self.avoid})
 
-    def action(self, name):
+    def action(self, name, src=None):
         self.moving = False
+        if DEPLOYING:
+            self.log_cmd("action", src=src, action=name, outcome="dropped: deploying")
+            return
+        self.log_cmd("action", src=src, action=name, outcome="sent")
+        self.last_cmd = time.monotonic()
         self.head = 0.0      # standing up or lying down resets the body pose
         self.stop()
+        if name == "stand":
+            # 11-22: BalanceStand sent 0.2 s after StandUp arrived mid-rise and was dropped, leaving the dog in its
+            # locked stand-up pose (body ~0.329 m), which ignores walking; every move after a stand-up from lying
+            # stalled (agent 14:15 + 14:26, Oliver 14:18). Wait for the rise to finish, then BalanceStand (twice).
+            time.sleep(0.2)
+            self.send("StandUp")
+            end, prev, steady = time.monotonic() + 4.0, None, 0
+            while time.monotonic() < end:
+                time.sleep(0.1)
+                with lock:
+                    st = latest.get("state")
+                h = st.get("body_height") if st else None
+                if h is not None and h >= 0.28:
+                    steady = steady + 1 if prev is not None and abs(h - prev) < 0.004 else 0
+                    if steady >= 3:
+                        break
+                prev = h
+            time.sleep(0.2)
+            self.send("BalanceStand")
+            time.sleep(0.3)
+            self.send("BalanceStand")
+            return
         for c in ACTIONS[name]:
             time.sleep(0.2)
             self.send(c)
@@ -292,7 +891,7 @@ class Collector(Node):
     def deadman(self):
         if self.moving and time.monotonic() - self.last_move > DEADMAN_S:
             self.moving = False
-            self.stop()
+            self.stop(src="console:deadman")
 
     def stamp(self, key):
         latest["stamps"][key] = time.time()
@@ -305,6 +904,29 @@ class Collector(Node):
                              "temp": int(m.temperature)}
             self.stamp("imu")
 
+    def on_audio(self, m):
+        """Live mic loudness for the Orientation panel (display only): 10 ms RMS windows, each with its onset ratio
+        x = RMS / median RMS of the second before (the measure the offline bump finder uses). /events carries the
+        last second of windows, so the page misses none between its 10 Hz updates."""
+        try:
+            a = np.frombuffer(bytes(m.data), np.int16).astype(np.float32)
+            n = len(a) // 480
+            if not n:
+                return
+            rms = np.sqrt((a[:n * 480].reshape(n, 480) ** 2).mean(1))
+            t0 = m.time_frame / 1e9 if m.time_frame else time.time() - n * 0.01
+            out = []
+            for i, v in enumerate(rms):
+                base = float(np.median([x for _, x in self._aud])) if len(self._aud) >= 20 else float(v)
+                self._aud.append((t0 + i * 0.01, float(v)))
+                out.append([round(t0 + i * 0.01, 3), int(v), round(float(v) / max(base, 50.0), 1)])
+        except Exception:
+            return
+        with lock:
+            prev = (latest.get("audio") or {}).get("w") or []
+            latest["audio"] = {"w": (prev + out)[-100:]}
+            self.stamp("audio")
+
     def on_odom(self, m):
         p, o = m.pose.pose.position, m.pose.pose.orientation
         yaw = math.atan2(2 * (o.w * o.z + o.x * o.y), 1 - 2 * (o.y * o.y + o.z * o.z))
@@ -313,6 +935,12 @@ class Collector(Node):
             latest["odom"] = {"pos": [r(p.x), r(p.y), r(p.z)], "yaw": r(yaw),
                               "vel": [r(v) for v in vel], "frame": m.header.frame_id}
             self.stamp("odom")
+            od = latest["odom"]
+        if AG is not None:            # 12-01: the dog's own trail, for back_out and reversing the way it came
+            try:
+                AG.note_odom(od)
+            except Exception as e:
+                print(f"[odom] note_odom failed: {type(e).__name__}: {e}", flush=True)
 
     def odom_vel(self, t, x, y, yaw):
         """Body-frame (vx, vy, wz) from successive odometry poses. The Go2 driver leaves the twist in
@@ -343,6 +971,31 @@ class Collector(Node):
                                "obstacle": [r(v) for v in m.range_obstacle],
                                "foot_force": [int(v) for v in m.foot_force]}
             self.stamp("state")
+
+    def on_motors(self, m):
+        """/go2/motor_temps (JSON, /joint_states order): temps, max, hottest, per-leg max, motors whose lost count grew."""
+        try:
+            d = json.loads(m.data)
+            names, temps = d.get("order") or [], d.get("temps") or []
+            if len(names) != 12 or len(temps) != 12:
+                return
+            t = [None if v is None else int(round(float(v))) for v in temps]
+            valid = [(v, n) for v, n in zip(t, names) if v is not None]
+            mx, hot = max(valid) if valid else (None, None)
+            lost = d.get("lost") or [None] * 12
+            prev, self._mlost = self._mlost, lost
+            err = [n for n, a, b in zip(names, prev or [], lost) if isinstance(a, (int, float)) and isinstance(b, (int, float)) and b > a]
+            legs = {}
+            for v, n in zip(t, names):
+                if v is not None:
+                    legs[n[:2]] = max(legs.get(n[:2], v), v)
+            level = "hot" if mx is not None and mx >= MOTOR_HOT_C else "warm" if mx is not None and mx >= MOTOR_WARN_C else "ok"
+            with lock:
+                latest["motors"] = {"temps": t, "order": names, "max": mx, "hottest": hot, "legs": legs, "err": err,
+                                    "lost": lost, "level": level, "warn_c": MOTOR_WARN_C, "hot_c": MOTOR_HOT_C}
+                self.stamp("motors")
+        except (ValueError, TypeError):
+            pass
 
     def on_joints(self, m):
         with lock:
@@ -394,7 +1047,10 @@ class Collector(Node):
                                "under_obs": np.round(under_obs.astype(np.float64), 2).tolist(),
                                "under": np.round(under.astype(np.float64), 2).tolist()}
         if AG and AG.planner:
-            AG.update_live()     # the route planner's view of what's around the dog now
+            try:
+                AG.update_live()     # the route planner's view of what's around the dog now
+            except Exception as e:   # 11-22: an exception here killed the ROS spin thread (console blind, "DOG OFF")
+                print(f"[cloud] update_live failed: {type(e).__name__}: {e}", flush=True)
             self.stamp("cloud")
 
     def refresh_map(self):
@@ -420,9 +1076,31 @@ class Collector(Node):
         self._mk_frame = snap.get("frame_t")
         with lock:
             odom = latest["odom"]
+        # Not lined up and a usable tag in view: line up from the tag by itself, as "Line up again" would (Oliver
+        # 11-21: vision should settle the line-up without anyone pressing a button). Pose only, never motion.
+        now = time.time()
+        if (MAPPER.T is None and not MAPPER._aligning and not MAPPER.mapping and odom is not None
+                and now - getattr(self, "_auto_tag_t", 0.0) > AUTO_TAG_LINEUP_S):
+            choice = marker_lineup_choice()
+            if choice["via"] == "marker":
+                self._auto_tag_t = now
+                err = MAPPER.lineup_from_marker(odom, choice["pose"], by="auto: tag in view")
+                print(f"[lineup] auto from tag {choice['pose']['best']['mark']}: {err or 'started'}", flush=True)
         rec = MAPPER.marker_fix(odom, snap["list"], MARKER_TABLE.get())
         if rec and rec.get("action") not in (None, "agree"):
             print(f"[markers] {rec}", flush=True)
+        # Lined up but lost/suspect, and the tag pose fits the live lidar clearly better than the current pose:
+        # re-line-up from the tag (Oliver 11-23: tag A box 1.5 m from its pink table spot, dog stayed misaligned;
+        # marker_fix refused it as too_far). Same path as "Line up again" from a tag: vision seeds, lidar refines.
+        if (rec and MAPPER.T is not None and not MAPPER._aligning and not MAPPER.mapping and odom is not None
+                and tag_relock_ok(rec, MAPPER.loc_info(track_n=0))
+                and now - getattr(self, "_relock_t", 0.0) > AUTO_TAG_RELOCK_S):
+            choice = marker_lineup_choice()
+            if choice["via"] == "marker":
+                self._relock_t = now
+                err = MAPPER.lineup_from_marker(odom, choice["pose"], by="auto: lost, tag fits better")
+                print(f"[lineup] relock from tag {choice['pose']['best']['mark']} (shift {rec['shift']:.2f} m, fit "
+                      f"{rec['fit_now']:.2f} -> {rec['fit_marker']:.2f}): {err or 'started'}", flush=True)
 
     def update_map_pose(self):
         """Robot pose on the lab map; also lines a new session up with the saved map when needed."""
@@ -435,9 +1113,23 @@ class Collector(Node):
             latest["map_pose"] = pose
             if pose:
                 self.stamp("map_pose")
-        with jpeg_cond:
-            data, t = jpeg["data"], jpeg["t"]
-        TRAIL.offer(pose, data, t, odom["vel"][2] if odom else 0.0)
+        with lock:
+            bimg, t = blurred["img"], blurred["t"]
+        data = None
+        if bimg is not None and time.time() - t <= 0.3:
+            ok, buf = cv2.imencode(".jpg", cv2.resize(bimg, (640, int(640 * bimg.shape[0] / bimg.shape[1]))),
+                                   [cv2.IMWRITE_JPEG_QUALITY, 70])
+            data = buf.tobytes() if ok else None
+        li = MAPPER.loc_info() if pose else {}
+        TRAIL.offer(pose, data, t, odom["vel"][2] if odom else 0.0,
+                    loc={"map_id": MAPPER.saved_at, "track_fit": li.get("track_fit"), "fresh_fit": li.get("fresh_fit"),
+                         "lost": li.get("lost"), "suspect": li.get("suspect")} if pose else None)
+
+    def on_blurred(self, m):
+        img = cv2.imdecode(np.frombuffer(bytes(m.data), np.uint8), cv2.IMREAD_COLOR)
+        if img is not None:
+            with lock:
+                blurred["img"], blurred["t"] = img, time.time()
 
     def on_image(self, m):
         if m.encoding not in ("bgr8", "rgb8"):
@@ -447,6 +1139,13 @@ class Collector(Node):
             img = img[:, :, ::-1]
         with lock:
             full["img"], full["t"] = img, time.time()
+        if REC.running() and (REC.auto or "camera" in REC.groups):   # recordings save the camera as full-size JPEG (~35x smaller than raw)
+            ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, AUTO_REC_JPEG_Q])
+            if ok:
+                c = CompressedImage()
+                c.header, c.format = m.header, "bgr8; jpeg compressed bgr8"
+                c.data = array.array("B", buf.tobytes())
+                self.jpeg_pub.publish(c)
         img = cv2.resize(img, (640, int(640 * m.height / m.width)))
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
         if ok:
@@ -471,10 +1170,211 @@ def localization_notice(client):
     evs = [e for e in info["events"] if e["seq"] > last]
     return {"events": evs, "status": info["status"], "fit": info["fit"], "runner_up": info["runner_up"],
             "unsure": info["unsure"],
-            "summary": "; ".join(f"{e['kind'].replace('_', ' ')} at {time.strftime('%H:%M:%S', time.localtime(e['t']))}"
+            "summary": "; ".join(f"{e['kind'].replace('_', ' ')}"
+                                 + (f" from tag {e['marker']}" if e.get("via") == "marker" else " (lidar)" if e.get("via") == "lidar" else "")
+                                 + f" at {time.strftime('%H:%M:%S', time.localtime(e['t']))}"
                                  + (f" from ({e['from']['x']:.2f}, {e['from']['y']:.2f})" if e.get("from") else "")
                                  + (f" to ({e['to']['x']:.2f}, {e['to']['y']:.2f})" if e.get("to") else "")
                                  for e in evs)}
+
+
+def lineup_reject_text(rejected):
+    """Why no marker could seed a line-up, for the console status: 'no marker in view' or per tag reasons."""
+    if not rejected:
+        return "no marker in view"
+    if rejected[0].get("id") is None:
+        return "no marker in view (" + "; ".join(rejected[0]["why"]) + ")"
+    return "no usable marker (" + "; ".join(f"tag {r['mark']}: {', '.join(r['why'])}" for r in rejected) + ")"
+
+
+def click_vs_marker(click, pose):
+    """How a Set-dog-position click compares with the marker pose: {x, y, yaw, dist_m, turn_deg, conflict}; conflict
+    is the status text when the marker puts the dog outside the clicked region (CLICK_MARKER_R, HINT_YAW_TOL)."""
+    x, y, yaw = click
+    tag = pose["best"]["mark"]
+    dist = math.hypot(pose["x"] - x, pose["y"] - y)
+    turn = None if yaw is None else abs(math.degrees(wrap(pose["yaw"] - yaw)))
+    conflict = []
+    if dist > CLICK_MARKER_R:
+        conflict.append(f"tag {tag} puts the dog {dist:.1f} m from your click")
+    if turn is not None and turn > math.degrees(HINT_YAW_TOL):
+        conflict.append(f"tag {tag} has the dog facing {turn:.0f}° away from your arrow")
+    return {"x": round(x, 3), "y": round(y, 3), "yaw": None if yaw is None else round(yaw, 4), "dist_m": round(dist, 3),
+            "turn_deg": None if turn is None else round(turn, 1),
+            "conflict": ("; ".join(conflict) + f"; used tag {tag}") if conflict else None}
+
+
+def marker_lineup_choice():
+    """For "Line up again": {"via": "marker", "pose", "used", "rejected"} from the latest detector frame, or
+    {"via": "lidar", "note": why no marker was used, "rejected"}."""
+    snap = MARKERS.latest if MARKERS else {}
+    ft = snap.get("frame_t") or 0.0
+    age = time.time() - ft if ft else None
+    if age is None:
+        pose, used, rej = None, [], []
+    else:
+        pose, used, rej = marker_lineup_pose(snap.get("list") or [], MARKER_TABLE.get() if MARKER_TABLE else {}, age)
+    if pose:
+        clash = marker_clash(pose)
+        if clash:
+            return {"via": "lidar", "note": clash, "rejected": rej, "marker_pose": pose}
+        return {"via": "marker", "pose": pose, "used": used, "rejected": rej}
+    return {"via": "lidar", "note": lineup_reject_text(rej), "rejected": rej}
+
+
+AUTO_TAG_LINEUP_S = 10.0  # not lined up: try a line-up from a tag in view at most this often
+AUTO_TAG_RELOCK_S = 15.0  # lined up but lost: re-line-up from a tag at most this often
+RELOCK_FIT_GAIN = 0.10    # ...only when the tag pose's fresh-lidar fit beats the current pose's by this much (Oliver 11-23: 0.10)
+
+
+def tag_relock_ok(rec, loc):
+    """True when a marker_fix record says re-line-up from the tag: the console is lost or suspect, the tag
+    sightings agree with each other, and the live lidar fits the tag pose clearly better than the current one."""
+    if not (loc.get("lost") or loc.get("suspect")):
+        return False
+    if rec.get("action") not in ("too_far", "would_move", "lidar_disagrees"):
+        return False
+    f0, f1 = rec.get("fit_now"), rec.get("fit_marker")
+    return f0 is not None and f1 is not None and f1 >= f0 + RELOCK_FIT_GAIN
+
+
+TAG_VIEW_DIST = (0.8, 3.0)        # a tag reads well from this far ...
+TAG_VIEW_OFF_DEG = 60.0           # ... and within this angle of its front (marker_lineup_pose gates view <= 30 deg)
+TAG_STAND_TRY = [(1.5, 0), (1.2, 0), (1.8, 0), (1.5, 20), (1.5, -20), (2.2, 0), (1.0, 0), (2.2, 25), (2.2, -25)]
+
+
+def tag_stand_pose(t):
+    """A pose on open floor in front of tag t to read it from ({x, y, yaw_deg, dist_m, off_deg}), or None."""
+    pl = AG.planner if AG else None
+    for dist, off in TAG_STAND_TRY:
+        a = math.radians(t["facing_deg"] + off)
+        x, y = t["x"] + dist * math.cos(a), t["y"] + dist * math.sin(a)
+        if pl is not None:
+            with pl.lock:
+                pl._grid()
+                if pl.occ is None:
+                    pl = None
+                else:
+                    r, c = pl.cell(x, y)
+                    if not pl.inside(r, c) or pl.dist[r, c] < 0.28:
+                        continue
+        if KEEPOUT and KEEPOUT.hit(x, y, margin=0.2):
+            continue
+        return {"x": round(x, 2), "y": round(y, 2), "yaw_deg": round(math.degrees(wrap(a + math.pi)), 1),
+                "dist_m": dist, "off_deg": off, "checked_on_map": pl is not None}
+    return None
+
+
+_CMDLOG = {"t": 0.0, "last": None}
+
+
+def cmdlog(client, ip, req, outcome):
+    """Oliver 11-21: manual driving does nothing with avoidance on. Log each /cmd drive request and what happened to
+    it: a change of outcome at once, repeats at most once a second (moves arrive at 10 Hz)."""
+    if not outcome.startswith("sent") and NODE:     # refusals never reach Node; sent ones are logged there
+        NODE.log_cmd("refused", src=f"human:{client}@{ip}",
+                     request={k: req[k] for k in ('move', 'avoid', 'action', 'look_deg') if k in req}, outcome=outcome)
+    key = (client, outcome)
+    now = time.monotonic()
+    if key != _CMDLOG["last"] or now - _CMDLOG["t"] > 1.0:
+        _CMDLOG["last"], _CMDLOG["t"] = key, now
+        print(f"[cmd] {time.strftime('%H:%M:%S')} {client}@{ip} "
+              f"{ {k: req[k] for k in ('move', 'avoid', 'action', 'look_deg') if k in req} } -> {outcome} "
+              f"(avoid={NODE.avoid}, speed={NODE.speed}, deadman_moving={NODE.moving})", flush=True)
+
+
+def tag_viewability(here):
+    """Each tag with a stand pose to read it from and, when a pose 'here' is known, whether it can be read from here
+    and how far to turn (AUT ask 17:52)."""
+    out = []
+    for v in (MARKER_TABLE.get() if MARKER_TABLE else {}).values():
+        t = {"tag": v.get("name"), "x": round(v["x"], 2), "y": round(v["y"], 2), "facing_deg": round(v["facing_deg"], 1)}
+        t["stand"] = tag_stand_pose(t)
+        if here:
+            dx, dy = here["x"] - t["x"], here["y"] - t["y"]
+            d = math.hypot(dx, dy)
+            off = abs(math.degrees(wrap(math.atan2(dy, dx) - math.radians(t["facing_deg"]))))
+            face = math.degrees(math.atan2(-dy, -dx))
+            t.update(dist_m=round(d, 2), off_axis_deg=round(off, 1),
+                     viewable_from_here=bool(TAG_VIEW_DIST[0] <= d <= TAG_VIEW_DIST[1] and off <= TAG_VIEW_OFF_DEG),
+                     face_yaw_deg=round(face, 1),
+                     turn_deg=None if here.get("yaw") is None else round(math.degrees(wrap(math.radians(face) - here["yaw"])), 1))
+        out.append(t)
+    if here:
+        out.sort(key=lambda t: (not t.get("viewable_from_here"), t.get("dist_m", 99)))
+    return out
+
+
+def tag_lineup_for_agent(client, args=None, wait_s=10.0):
+    """relocalize mode "tag" (go2_agent): line up from a tag in view now, wait for the result. Without a usable tag,
+    say why and, for each tag, a stand pose to read it from and whether it can be read from 'here': the map pose if
+    lined up, else x, y (and yaw_deg) passed by the agent, else the lidar's best guess (labelled)."""
+    args = args or {}
+    choice = marker_lineup_choice()
+    if choice["via"] != "marker":
+        here, src = None, None
+        with lock:
+            odom = latest["odom"]
+        mp = MAPPER.pose(odom) if MAPPER and odom else None
+        if mp:
+            here, src = {"x": mp["x"], "y": mp["y"], "yaw": mp["yaw"]}, "map_pose"
+        elif "x" in args and "y" in args:
+            here = {"x": float(args["x"]), "y": float(args["y"]),
+                    "yaw": None if args.get("yaw_deg") is None else math.radians(float(args["yaw_deg"]))}
+            src = "agent_hint"
+        else:
+            try:
+                cands, err = MAPPER.candidates(odom, None, None, 1) if MAPPER and odom else ([], "no odom")
+            except Exception as e:          # the lidar search can fail without a usable view
+                cands, err = [], str(e)
+            if cands:
+                c0 = cands[0]
+                here = {"x": c0["x"], "y": c0["y"], "yaw": math.radians(c0["yaw_deg"]) if "yaw_deg" in c0 else c0.get("yaw")}
+                src = f"lidar_best_guess (fit {c0.get('fit')}, may be a mirror pose)"
+        return {"result": "refused", "reason": f"no usable tag in view: {choice.get('note') or 'none seen'}. "
+                "Go to a tag's stand pose (or turn to face a tag that is viewable_from_here) and try again.",
+                "why": {"code": "no_tag_in_view", "detail": choice.get("note")},
+                "here": None if here is None else {"x": round(here["x"], 2), "y": round(here["y"], 2),
+                                                   "yaw_deg": None if here.get("yaw") is None else round(math.degrees(here["yaw"]), 1),
+                                                   "source": src},
+                "tags": tag_viewability(here)}
+    with lock:
+        odom = latest["odom"]
+    err = MAPPER.lineup_from_marker(odom, choice["pose"], by=f"agent {client}")
+    if err:
+        return {"result": "error", "reason": err}
+    end = time.time() + wait_s
+    while MAPPER._aligning and time.time() < end:
+        time.sleep(0.2)
+    ok = MAPPER.T is not None and not MAPPER._aligning
+    with lock:
+        odom = latest["odom"]
+    return {"result": "done" if ok else "error", "via": "tag", "tag": choice["pose"]["best"]["mark"],
+            "status": MAPPER.status, "pose": MAPPER.pose(odom), **({} if ok else {"reason": "the line-up did not finish"})}
+
+
+MARKER_CLASH_M = 1.5     # a marker pose this far from a confident lidar pose is not used for a line-up
+MARKER_CLASH_FIT = 0.7   # confident: track or fresh fit at least this, not lost, not suspect
+
+
+def marker_clash(pose):
+    """Why a marker pose should not be used, or None. Guards against a wrong marker table entry: on 2026-11-16 the
+    detector's tag D (id 3) was listed in the table as tag_C 6 m away, so a line-up from D would have put the dog
+    6 m off. Only refuses when the current lidar pose is confident and far from the marker's."""
+    with lock:
+        odom = latest["odom"]
+    cur = MAPPER.pose(odom) if MAPPER and odom else None
+    if not cur:
+        return None
+    loc = MAPPER.loc_info(track_n=0)
+    fit = loc.get("track_fit") or loc.get("fresh_fit") or 0.0
+    if loc.get("lost") or loc.get("suspect") or fit < MARKER_CLASH_FIT:
+        return None
+    d = math.hypot(pose["x"] - cur["x"], pose["y"] - cur["y"])
+    if d <= MARKER_CLASH_M:
+        return None
+    return (f"tag {pose['best']['mark']} puts the dog {d:.1f} m from the current lidar pose (fit {fit:.2f}); not used,"
+            " check the marker table")
 
 
 def objects_path():
@@ -562,6 +1462,94 @@ def log_pose(odom, pose):
         pass
 
 
+def dog_status(snap):
+    """{state: off|idle|active, for_s, odom_age_s, idle_s}: off when odom is older than DOG_OFF_S; idle when nothing
+    moved and no command or posture change for DOG_IDLE_S (the auto recorder's activity rule, plus odom motion and
+    console commands); else active."""
+    now = time.time()
+    age = (snap.get("age") or {}).get("odom")
+    od = snap.get("odom") or {}
+    v = od.get("vel")
+    if v and (math.hypot(v[0], v[1]) > AUTO_REC_MOVE[0] or abs(v[2]) > AUTO_REC_MOVE[1]):
+        DOG_ST["active_t"] = now
+    if NODE and time.monotonic() - NODE.last_cmd < 2.0:
+        DOG_ST["active_t"] = now
+    if AUTO.connected and AUTO.last_active:
+        DOG_ST["active_t"] = max(DOG_ST["active_t"], AUTO.last_active)
+    idle = now - DOG_ST["active_t"] if DOG_ST["active_t"] else None
+    if age is None or age > DOG_OFF_S:
+        state = "off"
+    elif idle is None or idle >= DOG_IDLE_S:
+        state = "idle"
+    else:
+        state = "active"
+    if state != DOG_ST["state"]:
+        DOG_ST["state"], DOG_ST["since"] = state, now
+    if state == "off":
+        for_s = age
+    elif state == "idle":
+        for_s = idle
+    else:
+        for_s = now - DOG_ST["since"]
+    return {"state": state, "for_s": None if for_s is None else round(for_s, 1),
+            "odom_age_s": None if age is None else round(age, 1), "idle_s": None if idle is None else round(idle, 1)}
+
+
+_STOPPED_AT_EXIT = []
+
+
+def agent_chat_proxy(handler, method, rest, body=None):
+    """Forward /agentchat/<rest> to the host's agent runner (go2_agent_chat.py). Lab network only."""
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(f"{AGENT_CHAT_URL}/{rest}", data=body, method=method,
+                                 headers={"Content-Type": "application/json"} if body is not None else {})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            code, data = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        code, data = e.code, e.read()
+    except Exception:
+        code, data = 502, json.dumps({"error": "the agent runner is not running (go2_agent_chat.py on the control PC)"}).encode()
+    handler.send_response(code)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(data)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+    handler.wfile.write(data)
+
+
+def stop_dog(reason, times=4, gap=0.1):
+    """What the STOP button does (interrupt agents, obstacle-avoid zero move if avoidance is on, StopMove, plus a zero
+    Twist), sent `times` times over ~0.3 s so it gets through. Safe to call from any thread and at shutdown."""
+    print(f"[stop] stopping the dog: {reason}", flush=True)
+    try:
+        if AG:
+            AG.interrupt(reason)
+    except Exception as e:
+        print(f"[stop] interrupt failed: {e!r}", flush=True)
+    for i in range(times):
+        try:
+            NODE.moving = False
+            NODE.stop()
+            NODE.vel_pub.publish(Twist())
+        except Exception as e:
+            print(f"[stop] publish failed: {e!r}", flush=True)
+        if i < times - 1:
+            time.sleep(gap)
+
+
+def stop_at_exit(reason="console shutting down"):
+    """Once per process: refuse motion, then stop the dog (before the auto session is closed)."""
+    global DEPLOYING
+    if _STOPPED_AT_EXIT or NODE is None:
+        return
+    _STOPPED_AT_EXIT.append(time.time())
+    DEPLOYING = DEPLOYING or {"t": round(time.time(), 2), "msg": reason}
+    stop_dog(reason)
+    time.sleep(0.1)          # let DDS hand the last stop to the driver before the node goes away
+
+
 def snapshot():
     """Everything the console shows, as one JSON-able dict (sent on /events and /state.json)."""
     with lock:
@@ -570,20 +1558,187 @@ def snapshot():
         if snap.get("cloud"):          # the under-top cells are for the planner only; keep /events the size it was
             snap["cloud"] = {k: v for k, v in snap["cloud"].items() if k not in ("under", "under_obs")}
         snap["age"] = {k: r(now - t, 2) for k, t in latest["stamps"].items()}
+        if snap.get("motors"):
+            snap["motors"] = dict(snap["motors"], stale=now - latest["stamps"].get("motors", 0) > MOTOR_STALE_S)
     mono = time.monotonic()
     snap["rec"] = REC.status()
+    snap["rec"]["auto_info"] = AUTO.status()   # rec.auto is true while auto recording runs
     snap["agents"] = AG.status()
     last = AG.planner.last if AG.planner else None
     snap["nav"] = {k: last[k] for k in ("path", "goal", "t") if k in last} if last and time.time() - last["t"] < 300 else None
     snap["loc"] = MAPPER.loc_info()
     snap["markers"] = MARKERS.snapshot() if MARKERS else None
     snap["battery"] = battery()
+    snap["l515"] = L515.status()
+    snap["boot_id"] = BOOT_ID
+    snap["dog_status"] = dog_status(snap)
+    snap["watchdog"] = WATCHDOG
+    snap["deploying"] = DEPLOYING
+    snap["patrol"] = PATROLS.brief() if PATROLS else None
     lv = AG.planner.overlay() if AG.planner else None
     snap["live"] = lv if lv and time.time() - lv["t"] < 5 else None
     snap["control"] = {"avoid": NODE.avoid, "speed": NODE.speed, "speeds": SPEEDS, "look_deg": round(math.degrees(NODE.head)),
                        "driver": NODE.driver if mono - NODE.driver_t < DRIVER_HOLD_S else None,
                        "driver_ip": NODE.driver_ip}
     return snap
+
+
+# 12-12 (Oliver): the console's "Check" button. One pass over what I used to check by hand when asked "is the dog
+# up?": network path, driver data, camera, battery, motors, face blur, recording, L515 + its Pi, lidar, watchdog,
+# Ask the dog. Read-only, ~1-3 s (short TCP probes). Addresses from /site.env (go2_site.env on the host).
+# "Reconnect" (POST /check/reconnect, drive-allowed clients) stops the dog, then asks the host watchdog to run
+# go2_wake.sh (it restarts the driver only if no data arrives; starts face blur, console, L515 if missing).
+WAKE_REQ = {"t": 0.0, "by": None}
+
+
+def _site_env():
+    out = {}
+    try:
+        with open("/site.env") as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    out[k.strip()] = v.strip().strip("'\"")
+    except OSError:
+        pass
+    return out
+
+
+def _tcp_ms(host, port, timeout=1.5):
+    if not host:
+        return None
+    t = time.monotonic()
+    try:
+        socket.create_connection((host, port), timeout=timeout).close()
+        return round((time.monotonic() - t) * 1000)
+    except OSError:
+        return None
+
+
+def _blur_stats():
+    """face_blur_node.py in this container: running? fps and ms/frame from its last two (30 s apart) log lines."""
+    try:
+        running = subprocess.run(["pgrep", "-f", "face_blur_node.py"], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, timeout=3).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        running = None
+    pts = []
+    try:
+        with open("/tmp/face_blur.log", "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 3000))
+            for line in f.read().decode(errors="replace").splitlines():
+                m = re.search(r"\[(\d+\.\d+)\].*'dog_frames': (\d+).*'dog_ms_sum': (\d+)", line)
+                if m:
+                    pts.append((float(m.group(1)), int(m.group(2)), int(m.group(3))))
+    except OSError:
+        pass
+    out = {"running": running, "fps": None, "ms": None, "log_age_s": None}
+    if pts:
+        out["log_age_s"] = round(time.time() - pts[-1][0])
+    if len(pts) >= 2 and pts[-1][1] >= pts[-2][1] and pts[-1][0] > pts[-2][0]:
+        (t0, n0, s0), (t1, n1, s1) = pts[-2], pts[-1]
+        out["fps"] = round((n1 - n0) / (t1 - t0), 1)
+        out["ms"] = round((s1 - s0) / (n1 - n0)) if n1 > n0 else None
+    return out
+
+
+def run_check():
+    snap = snapshot()
+    age = snap.get("age") or {}
+    env = _site_env()
+    dog = env.get("GO2_DOG_IP") or os.environ.get("ROBOT_IP")
+    pi_ip = (env.get("GO2_PI") or "").rpartition("@")[2]
+    items = []
+
+    def add(key, label, level, detail, fix=""):
+        items.append({"key": key, "label": label, "level": level, "detail": detail, "fix": fix})
+
+    fmt = lambda a: "never" if a is None else f"{a:.1f} s old" if a < 90 else f"{a / 60:.0f} min old"   # noqa: E731
+    odom = age.get("odom")
+    data = odom is not None and odom < 3
+    ms = _tcp_ms(dog, 9991)
+    if ms is not None:
+        add("net", "Network to dog", "ok", f"{dog} answers in {ms} ms")
+    elif data:
+        add("net", "Network to dog", "ok", f"{dog}: data is arriving (its setup port is busy, which is normal)")
+    else:
+        add("net", "Network to dog", "bad", f"{dog} does not answer",
+            "Is the dog on? If yes: the laptop or Pi sharing your home network over Tailscale may be asleep or have "
+            "Tailscale off. If the dog got a new address, put it in ~/oliver/go2_site.env on the Z690 (GO2_DOG_IP).")
+    if data:
+        add("driver", "Driver connection", "ok", f"connected, newest data {odom:.1f} s old")
+    elif ms is not None:
+        add("driver", "Driver connection", "bad", f"the dog answers but sends no data (odom {fmt(odom)})",
+            "Close the Unitree app on every phone (the dog allows one connection), then press Reconnect. "
+            "The watchdog also retries by itself every 3 min.")
+    else:
+        add("driver", "Driver connection", "bad", f"no data (odom {fmt(odom)})", "Fix the network first (above).")
+    cam = age.get("camera")
+    add("camera", "Head camera", "ok" if cam is not None and cam < 3 else "bad" if data else "off", f"newest frame {fmt(cam)}")
+    b = snap.get("battery") or {}
+    if b.get("soc") is not None:
+        soc, stale = b["soc"], b.get("stale")
+        add("battery", "Battery", "off" if stale else "ok" if soc >= 30 else "warn" if soc >= 15 else "bad",
+            f"{soc}%" + (" (old reading)" if stale else "") + (f", {b['voltage']:.1f} V" if b.get("voltage") else ""),
+            "" if stale or soc >= 30 else "Charge soon: lie the dog down and plug it in.")
+    m = snap.get("motors") or {}
+    if m.get("max") is not None and not m.get("stale"):
+        lvl = "bad" if m["max"] >= m.get("hot_c", 70) else "warn" if m["max"] >= m.get("warn_c", 60) else "ok"
+        add("motors", "Motors", lvl, f"hottest {m['max']} °C ({str(m.get('hottest') or '?').replace('_', ' ')})",
+            "" if lvl == "ok" else "Lie the dog down to let the motors cool.")
+    bl = _blur_stats()
+    if not bl["running"]:
+        add("blur", "Face blur", "bad", "not running: recordings have NO camera images until it is back",
+            "Press Reconnect (the wake script starts it).")
+    elif cam is not None and cam < 3 and not bl["fps"]:
+        add("blur", "Face blur", "warn", "running, but no frames blurred in its last report (it reports every 30 s)",
+            "If this stays, press Reconnect.")
+    else:
+        add("blur", "Face blur", "ok", "running" + (f", {bl['fps']} fps, {bl['ms']} ms per frame" if bl["fps"] else ""))
+    rec, ai = snap.get("rec") or {}, (snap.get("rec") or {}).get("auto_info") or {}
+    free = rec.get("free_gb")
+    if rec.get("error"):
+        add("rec", "Recording", "bad", f"error: {rec['error']}")
+    elif rec.get("running"):
+        add("rec", "Recording", "ok" if free is None or free >= 50 else "warn",
+            f"{rec.get('name', '?').split('/')[0]}: {rec.get('secs', 0) // 60} min, {rec.get('mb', 0):.0f} MB"
+            + (" (blurred camera images)" if BLUR_REC else " (RAW camera images)") + (f"; {free} GB free" if free is not None else ""))
+    else:
+        add("rec", "Recording", "ok" if ai.get("enabled") else "warn",
+            ("auto recording on, " + str(ai.get("state") or "waiting") + " (starts when the dog is on and moving)")
+            if ai.get("enabled") else "not recording, auto recording off")
+    l5 = snap.get("l515") or {}
+    if l5.get("online"):
+        add("l515", "L515 camera", "ok", f"{l5.get('fps') or 0:.1f} fps")
+    else:
+        pms = _tcp_ms(pi_ip, 22)
+        if pms is None:
+            add("l515", "L515 camera", "warn", f"offline; its Pi does not answer at {pi_ip or '?'}",
+                "Put the Pi on the same Wi-Fi as the dog, then set GO2_PI in ~/oliver/go2_site.env on the Z690.")
+        else:
+            add("l515", "L515 camera", "warn", f"offline; its Pi answers at {pi_ip} ({pms} ms)",
+                "Press Reconnect (starts the sender on the Pi and the bridge here).")
+    cl = age.get("cloud")
+    add("lidar", "Lidar", "ok" if cl is not None and cl < 3 else "warn" if data else "off", f"newest point cloud {fmt(cl)}")
+    w = WATCHDOG
+    if w and time.time() - w.get("received_t", 0) < 60:
+        add("watchdog", "Watchdog", "ok", "running" + (f"; last action: {w['last_action']}" if w.get("last_action") else ""))
+    else:
+        add("watchdog", "Watchdog", "warn", "not reporting (it reconnects the dog by itself and runs Reconnect)",
+            "On the Z690: cd ~/oliver && nohup /usr/bin/python3 go2_watchdog.py >/dev/null 2>&1 &")
+    try:
+        cs = json.loads(urllib.request.urlopen(f"{AGENT_CHAT_URL}/chat/status", timeout=1.5).read())
+        add("chat", "Ask the dog", "ok", "busy answering" if cs.get("busy") else "ready")
+    except Exception:
+        add("chat", "Ask the dog", "warn", "its runner is not running",
+            "On the Z690: cd ~/oliver && nohup /usr/bin/python3 go2_agent_chat.py >> logs/agent_chat/server.out 2>&1 &")
+    worst = "bad" if any(i["level"] == "bad" for i in items) else "warn" if any(i["level"] == "warn" for i in items) else "ok"
+    return {"t": round(time.time(), 1), "level": worst, "items": items,
+            "wake": {"requested_t": WAKE_REQ["t"] or None, "by": WAKE_REQ["by"],
+                     "last_action": (w or {}).get("last_action"),
+                     "watchdog_ok": bool(w and time.time() - w.get("received_t", 0) < 60)}}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -603,6 +1758,9 @@ class Handler(BaseHTTPRequestHandler):
             n = localization_notice(client)
             if n:
                 obj = dict(obj, localization_notice=n)
+            env = PATROLS.envelope_for(client) if PATROLS else None
+            if env and "envelope" not in obj:
+                obj = dict(obj, envelope=env)
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -626,7 +1784,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"result": "error", "reason": "client is required"})
         self.notice_for = client
         if call == "status":
-            return self.send_json(200, {**AG.status(), **AG.pose_out(), "safe": AG.check_safe() or "ok", "markers": MARKERS.snapshot()["list"] if MARKERS else [], "battery": battery()})
+            return self.send_json(200, {**AG.status(), **AG.pose_out(), "safe": AG.check_safe() or "ok",
+                                        "idle_lie": getattr(NODE, "idle_lie", None), "idle_lie_after_s": IDLE_LIE_S, "markers": MARKERS.snapshot()["list"] if MARKERS else [], "battery": battery()})
         if call == "stop":                       # always allowed
             AG.interrupt(f"stop from agent {client}")
             return self.send_json(200, {"result": "done"})
@@ -635,23 +1794,83 @@ class Handler(BaseHTTPRequestHandler):
         if call == "say":
             AG.notes[client] = {"text": str(req.get("text", ""))[:300], "t": time.time()}
             return self.send_json(200, {"result": "done"})
+        if call == "margins":                    # no motion: the agent's own turn / arc margins (11-22, Oliver-approved)
+            return self.send_json(*AG.tool("margins", client, req))
+        if call == "patrol/stop":                # stops first, then ends the patrol (go2_patrol.Patrols.stop)
+            return self.send_json(*PATROLS.stop(client))
+        blk = PATROLS.blocks(client)             # an open patrol: no other agent may claim the dog
+        if blk:
+            return self.send_json(409, {"result": "refused", "reason": blk["detail"], "stop_reason": "refused", "why": blk})
         why = AG.agent_may_drive(client, ip)
         if why:
-            return self.send_json(409, {"result": "refused", "reason": why, "stop_reason": "refused"})
+            return self.send_json(409, {"result": "refused", "reason": why, "stop_reason": "refused",
+                                        "why": {"code": "human_has_control" if "person" in why else "agent_has_control",
+                                                "detail": why}})
         if call == "claim":
+            PATROLS.touch(client)
             return self.send_json(200, {"result": "done", "lease_s": AGENT_LEASE_S})
         try:
-            code, out = AG.tool(call, client, req)
+            if call == "patrol/start":
+                code, out = PATROLS.start(client, req)
+            elif call == "view":
+                code, out = PATROLS.view(client, req)
+            elif PATROLS.owns(client):           # the patrol envelope around the existing tools
+                code, out = PATROLS.tool(call, client, req)
+            else:
+                code, out = AG.tool(call, client, req)
         except (KeyError, ValueError, TypeError) as e:
             return self.send_json(400, {"result": "error", "reason": f"bad arguments: {e}", "stop_reason": "bad_arguments"})
         return self.send_json(code, out)
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        if not (path in ("/cmd", "/map", "/map/objects", "/map/proposals") or path.startswith(("/agent/", "/places", "/label/"))):
+        if not (path in ("/cmd", "/map", "/map/objects", "/map/proposals", "/deploying", "/watchdog", "/patrol/check", "/check/reconnect") or path.startswith(("/agent/", "/places", "/label/", "/agentchat/"))):
             return self.send_error(404)
+        if path == "/watchdog":     # ~/oliver/go2_watchdog.py on this machine: its latest status, shown on the page
+            try:
+                ip = ipaddress.ip_address(self.client_address[0].removeprefix("::ffff:"))
+            except ValueError:
+                ip = None
+            if not (ip and ip.is_loopback):
+                return self.send_error(403, "/watchdog is for this machine only")
+            try:
+                req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                if not isinstance(req, dict):
+                    raise ValueError("expected a JSON object")
+            except ValueError as e:
+                return self.send_error(400, str(e))
+            global WATCHDOG
+            WATCHDOG = dict(req, received_t=round(time.time(), 2))
+            return self.send_json(200, {"result": "done", "wake_req_t": WAKE_REQ["t"] or None})
+        if path == "/deploying":    # deploy_console.sh, this machine only: stop the dog, refuse motion until restart
+            try:
+                ip = ipaddress.ip_address(self.client_address[0].removeprefix("::ffff:"))
+            except ValueError:
+                ip = None
+            if not (ip and ip.is_loopback):
+                return self.send_error(403, "/deploying is for this machine only")
+            try:
+                req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            except ValueError:
+                req = {}
+            global DEPLOYING
+            DEPLOYING = {"t": round(time.time(), 2), "msg": str(req.get("msg") or "deploying a new console version")[:200]}
+            stop_dog(f"console is deploying: {DEPLOYING['msg']}")
+            return self.send_json(200, {"result": "done", "deploying": DEPLOYING, "boot_id": BOOT_ID})
         if not self.can_control():
             return self.send_error(403, "Drive controls only work from the lab network")
+        if path == "/check/reconnect":       # the Check panel's Reconnect: stop the dog, then the host watchdog wakes
+            if DEPLOYING:
+                return self.send_json(503, {"result": "refused", "reason": "console is deploying"})
+            stop_dog("Reconnect pressed on the Check panel")
+            WAKE_REQ.update(t=round(time.time(), 2), by=self.client_address[0])
+            ok = bool(WATCHDOG and time.time() - WATCHDOG.get("received_t", 0) < 60)
+            return self.send_json(200, {"result": "requested" if ok else "no_watchdog", "t": WAKE_REQ["t"]})
+        if path.startswith("/agentchat/"):        # "Ask the dog": the host's agent runner; Stop always goes through
+            rest = path[len("/agentchat/"):]
+            if DEPLOYING and rest == "chat":
+                return self.send_json(503, {"error": "console is deploying; try again when it is back"})
+            return agent_chat_proxy(self, "POST", rest, self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         except ValueError as e:
@@ -660,6 +1879,9 @@ class Handler(BaseHTTPRequestHandler):
             call = path[len("/agent/"):]
             if call not in AGENT_CALLS:
                 return self.send_error(404)
+            if DEPLOYING and call in MOTION_AGENT_CALLS:
+                return self.send_json(503, {"result": "refused", "reason": "console is deploying", "stop_reason": "deploying",
+                                            "deploying": DEPLOYING})
             return self.agent_post(call, req)
         if path == "/label/example":
             # {url: trail frame, box: [x1, y1, x2, y2] fractions, name, label?, place: bool, client}: a person says
@@ -795,6 +2017,11 @@ class Handler(BaseHTTPRequestHandler):
                                                          pose=pose, image=image, target=target))
             except (ValueError, TypeError, KeyError) as e:
                 return self.send_json(400, {"result": "error", "reason": str(e)})
+        if path == "/patrol/check":
+            # dry run for a patrol brain: [{x, y, yaw_deg?}] -> ok / refused + why, route_m, est_s. No claim, no motion.
+            spd = req.get("speed") or (PATROLS.p or {}).get("speed") or "slow"     # the open patrol's preset by default
+            code, out = go2_patrol.check(req.get("poses"), AG, KEEPOUT, speed=str(spd))
+            return self.send_json(code, out)
         if path == "/map":
             act = req.get("action")
             with lock:
@@ -815,17 +2042,46 @@ class Handler(BaseHTTPRequestHandler):
             elif act == "save":
                 err = MAPPER.save(odom)
             elif act == "align":
-                err = None
-                MAPPER.T = None
-                MAPPER.try_align(odom, force=True)
+                # Vision first (Oliver: localization fixes must use vision): a surveyed marker in view seeds the
+                # line-up and the lidar only refines near it; with none usable, the lidar searches the whole map.
+                err, lineup = None, marker_lineup_choice()
+                if lineup["via"] == "marker":
+                    err = MAPPER.lineup_from_marker(odom, lineup["pose"], by=str(req.get("client") or self.client_address[0])[:60])
+                else:
+                    MAPPER.align_note = lineup["note"]
+                    MAPPER.T = None
+                    MAPPER.try_align(odom, force=True)
+                    if not MAPPER._aligning:          # nothing started (no lidar yet, mapping): don't keep the note
+                        MAPPER.align_note = None
+                print(f"[lineup] Line up again: {json.dumps(lineup, default=str)}", flush=True)
+                NODE._map_key = None
+                if err:
+                    return self.send_json(409, {"result": "error", "reason": err, "lineup": lineup})
+                return self.send_json(200, {"result": "done", "lineup": lineup, **MAPPER.info()})
             elif act == "localize_at":   # a person clicked where the dog is: {"x", "y", "yaw_deg"?}
+                # The click only narrows the region (Oliver, 2026-11-16). A usable marker in view decides the pose
+                # (a conflict with the click is reported, not hidden); without one, the lidar's good-enough line-up
+                # closest to the click (and dragged heading) wins.
                 try:
                     yaw = req.get("yaw_deg")
-                    err = MAPPER.localize_at(odom, float(req["x"]), float(req["y"]),
-                                             None if yaw is None else math.radians(float(yaw)),
-                                             by=str(req.get("client") or "console")[:60])
+                    click = (float(req["x"]), float(req["y"]), None if yaw is None else math.radians(float(yaw)))
                 except (KeyError, TypeError, ValueError):
                     return self.send_json(400, {"result": "error", "reason": "localize_at needs x and y (map metres), optional yaw_deg"})
+                by = str(req.get("client") or "console")[:60]
+                lineup = marker_lineup_choice()
+                if lineup["via"] == "marker":
+                    lineup["click"] = click_vs_marker(click, lineup["pose"])
+                    err = MAPPER.lineup_from_marker(odom, lineup["pose"], by=by, click=lineup["click"])
+                else:
+                    MAPPER.align_note = lineup["note"]
+                    err = MAPPER.localize_at(odom, *click, by=by)
+                    if err:
+                        MAPPER.align_note = None
+                print(f"[lineup] Set dog position: {json.dumps(lineup, default=str)}", flush=True)
+                NODE._map_key = None
+                if err:
+                    return self.send_json(409, {"result": "error", "reason": err, "lineup": lineup})
+                return self.send_json(200, {"result": "done", "lineup": lineup, **MAPPER.info()})
             else:
                 return self.send_json(400, {"result": "error", "reason": "action must be start, new, extend, stop, save, revert, clear, frame, align or localize_at"})
             NODE._map_key = None
@@ -891,9 +2147,11 @@ class Handler(BaseHTTPRequestHandler):
             console = bool(req.get("console"))       # sent by the console page: a person
             if "record" in req:                      # recording is independent of driving
                 if req["record"]:
-                    err = REC.start(req.get("groups", []), ip)
+                    err = REC.start(req.get("groups", []), ip)     # refused while an auto session runs
                     if err:
                         return self.send_error(409, err)
+                elif REC.auto and REC.running():
+                    AUTO.user_stop()      # ends the auto session; auto recording pauses until the dog reconnects
                 else:
                     REC.stop()
             elif req.get("action") == "stop":        # anyone may stop the dog, always
@@ -919,14 +2177,21 @@ class Handler(BaseHTTPRequestHandler):
                 NODE.stop()
             elif req.get("handback"):
                 AG.hand_back()
+            elif DEPLOYING and any(k in req for k in ("move", "avoid", "look_deg")) or (DEPLOYING and req.get("action") in ACTIONS):
+                cmdlog(client, ip, req, "503 deploying")
+                return self.send_error(503, "console is deploying")
             elif console and (AG.human_drives(client, ip) or not NODE.claim(client, ip)):
+                cmdlog(client, ip, req, f"409 someone at {NODE.driver_ip} is driving")
                 return self.send_error(409, f"Someone at {NODE.driver_ip} is driving")
+            elif not console and PATROLS.is_open():
+                return self.send_error(409, "a patrol is open: agents drive through /agent/* only")
             elif not console and AG.agent_may_drive(client or ip, ip):
                 return self.send_error(409, AG.agent_may_drive(client or ip, ip))
             elif not console and AG.current:
                 return self.send_error(409, "An agent tool is running")
             elif "move" in req:
                 NODE.move(*req["move"][:3])
+                cmdlog(client, ip, req, f"sent via {'avoid service' if NODE.avoid else 'cmd_vel'}")
             elif "avoid" in req:
                 NODE.set_avoid(req["avoid"])
             elif "look_deg" in req:          # camera tilt, + = up
@@ -970,6 +2235,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_bytes(AG.photo_bytes(self.path[len("/agent/photos/"):-4]), "image/jpeg")
         elif self.path.split("?")[0] == "/state.json":
             self.send_json(200, snapshot())
+        elif self.path.split("?")[0] == "/check":
+            self.send_json(200, run_check())
         elif self.path.split("?")[0] == "/history":
             # state once a second over the last hours (go2_history.py), plus line-up events and agent calls in that window
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -983,6 +2250,14 @@ class Handler(BaseHTTPRequestHandler):
             out["loc_events"] = [e for e in MAPPER.loc_info(track_n=0)["events"] if lo <= e["t"] <= hi]
             out["agent_calls"] = [e for e in AG.status()["log"] if lo <= e["t"] <= hi]
             self.send_json(200, out)
+        elif self.path.split("?")[0] == "/agent/surround":
+            # read-only, no claim (AUT ask 18:50): nearest live obstacle per 10 deg around the body + footprint margins
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                bins = max(8, min(int(q.get("bins", [36])[0]), 72))
+            except ValueError:
+                return self.send_error(400, "bins must be an integer")
+            self.send_json(200, AG.surround(bins=bins))
         elif self.path.split("?")[0] == "/agent/status":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             self.notice_for = q.get("client", [None])[0]
@@ -1063,6 +2338,77 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(404)
             with open(f, "rb") as fh:
                 self.send_bytes(fh.read(), "image/jpeg")
+        elif self.path.split("?")[0] == "/map/grid.json":
+            # the saved map + height layers + keep-outs + map_id, for offline coverage (cheetah's patrol brain)
+            out = go2_patrol.grid_json(MAPPER, KEEPOUT)
+            if out is None:
+                return self.send_json(503, {"error": "no map"})
+            self.send_json(200, out)
+        elif self.path.split("?")[0] == "/map/keepout":
+            self.send_json(200, {"zones": KEEPOUT.zones()})
+        elif self.path.split("?")[0] == "/patrol/views":
+            # candidate viewpoints with geometry (places, Oliver's dwell spots, sampled cells x 8 headings): keep-out,
+            # seen_n / last_seen_t from trail + patrol frames near the pose, route_m / est_s from the dog now
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                limit = max(1, min(int(q.get("limit", [400])[0]), 3000))
+            except ValueError:
+                return self.send_error(400, "limit must be an integer")
+            sampled = q.get("sampled", ["1"])[0] not in ("0", "")
+            self.send_json(200, go2_patrol.views(AG, KEEPOUT, TRAIL, AG.places(), PRIOR_DIR, PATROLS, sampled, limit))
+        elif self.path.split("?")[0] == "/patrol/human_turns":
+            # Oliver's in-place turns from his recorded drives (11-22): where he turned, how far, and the live-lidar
+            # clearance then. ?x=&y=&r= (map m) filters to a spot; ?min_turn_deg= to the bigger turns.
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                d = json.load(open(os.path.join(PRIOR_DIR, "human_turns.json")))
+                x = float(q["x"][0]) if "x" in q else None
+                y = float(q["y"][0]) if "y" in q else None
+                r = float(q.get("r", [1.5])[0])
+                mt = float(q.get("min_turn_deg", [0])[0])
+            except OSError:
+                return self.send_json(503, {"error": "no human_turns.json in the prior folder"})
+            except ValueError:
+                return self.send_error(400, "x, y, r, min_turn_deg must be numbers")
+            ts = [t for t in d["turns"] if abs(t["turn_deg"]) >= mt]
+            if x is not None and y is not None:
+                ts = [dict(t, dist_m=round(math.hypot(t["map"]["x"] - x, t["map"]["y"] - y), 2)) for t in ts if "map" in t
+                      and math.hypot(t["map"]["x"] - x, t["map"]["y"] - y) <= r]
+                ts.sort(key=lambda t: t["dist_m"])
+            self.send_json(200, {"n": len(ts), "turns": ts[:500], "made": d.get("made"), "note": d.get("note"),
+                                 "fields": "turn_deg (+ left), min_clearance_m = nearest live obstacle cell to the dog's "
+                                           "centre during the turn (band 0.18-0.60 m), min_body_gap_m = smallest gap "
+                                           "between the body rectangle and those cells over the turn he made (bin "
+                                           "centres, approximate; negative = a cell inside the swept outline, usually "
+                                           "smear), map = 19:29 map pose (converted from the old map, ~0.1-0.3 m)"})
+        elif self.path.split("?")[0] == "/patrol/prior":
+            out, err = go2_patrol.prior(PRIOR_DIR)
+            if out is None:
+                return self.send_json(503, {"error": f"no driving prior: {err}"})
+            self.send_json(200, out)
+        elif self.path.split("?")[0] in ("/patrol/prior/REPORT.md", "/patrol/prior/paths.png"):
+            name = self.path.split("?")[0].rsplit("/", 1)[1]
+            try:
+                with open(os.path.join(PRIOR_DIR, name), "rb") as fh:
+                    body = fh.read()
+            except OSError:
+                return self.send_error(404)
+            self.send_bytes(body, "text/markdown; charset=utf-8" if name.endswith(".md") else "image/png")
+        elif self.path.split("?")[0] == "/patrols":
+            self.send_json(200, PATROLS.list())
+        elif self.path.startswith("/patrol/") and self.path.split("?")[0].count("/") == 2:
+            # /patrol/<patrol_id>: patrol.json + its views (GET /patrol/check etc. fall through to 404)
+            out = PATROLS.get(self.path.split("?")[0][len("/patrol/"):])
+            if out is None:
+                return self.send_error(404)
+            self.send_json(200, out)
+        elif self.path.startswith("/patrol/"):
+            # /patrol/<patrol_id>/<file>: a patrol's files (mount check, views); names are validated, no traversal
+            pid, _, rel = self.path.split("?")[0][len("/patrol/"):].partition("/")
+            body, ctype = PATROLS.file(pid, rel)
+            if body is None:
+                return self.send_error(404)
+            self.send_bytes(body, ctype)
         elif self.path.split("?")[0] == "/map/layer.png":
             # one height layer, same crop as /map.png: ?layer=mid (desk/table tops) | high | ceiling
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -1146,6 +2492,53 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Frame-T", repr(t))
             self.end_headers()
             self.wfile.write(data)
+        elif self.path.startswith("/agentchat/"):
+            if not self.can_control():
+                return self.send_error(403, "Ask the dog only works from the lab network")
+            return agent_chat_proxy(self, "GET", self.path[len("/agentchat/"):])
+        elif self.path.split("?")[0] in ("/l515", "/l515/", "/l515/status.json", "/l515/cloud.bin"):
+            # The bridge's own page (l515_go2_pi4_bridge web.py: colour, depth, 3-D point cloud preview) through this
+            # port, for the console's L515 panel (an iframe). Its fetches are rewritten to /l515/...; colour and depth
+            # come from the shared cache below, status and cloud are passed through. Its own Record box is hidden
+            # (the console records the L515).
+            p = self.path.split("?")[0]
+            if p == "/l515":
+                self.send_response(301); self.send_header("Location", "/l515/"); self.end_headers(); return
+            code, body, hdr = L515.passthrough("/" if p == "/l515/" else self.path[5:])
+            if code is None:
+                return self.send_error(502, "L515 bridge page (port 8081) is not running")
+            ctype = hdr.get("Content-Type", "application/octet-stream")
+            if p == "/l515/":
+                body = L515.embed(body.decode("utf-8", "replace")).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if hdr.get("X-Frame-T"):
+                self.send_header("X-Frame-T", hdr["X-Frame-T"])
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path.split("?")[0] in ("/l515/color.jpg", "/l515/depth.jpg"):
+            # L515 colour / colourised depth (red = near, blue = 5 m+), proxied from the bridge page; newer than
+            # ?after=<t>, waits up to 3 s, else 204 (also while the L515 is off).
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                after = float(q.get("after", ["0"])[0])
+            except ValueError:
+                after = 0.0
+            data, t = L515.frame(self.path.split("?")[0][6:-4], after)
+            if data is None:
+                self.send_response(204)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-T", repr(t))
+            self.end_headers()
+            self.wfile.write(data)
         elif self.path.split("?")[0] == "/camera.mjpg":
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -1173,7 +2566,7 @@ PAGE = r"""<!doctype html>
 <title>Go2 Live Sensors</title>
 <style>
 :root{--bg:#0f1214;--panel:#171b1e;--line:#262c31;--fg:#dfe5e8;--dim:#7d8a92;--accent:#4fb3a9;
---warn:#e0a84a;--bad:#e06a5a;--x:#e06a5a;--y:#7cc46d;--z:#5b9be0;
+--warn:#e0a84a;--bad:#e06a5a;--x:#e06a5a;--y:#7cc46d;--z:#5b9be0;--snd:rgba(160,170,185,.40);
 --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",sans-serif}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 var(--sans)}
 header{display:flex;flex-wrap:wrap;gap:12px;align-items:baseline;padding:14px 16px;border-bottom:1px solid var(--line)}
@@ -1223,15 +2616,71 @@ button:disabled{opacity:.4;cursor:not-allowed}
 #settings{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:6px;display:grid;gap:8px;max-width:520px}
 #settings label{display:flex;gap:8px;align-items:baseline}#settings small{color:var(--dim)}
 .past{margin-top:10px;font:12px var(--mono);color:var(--dim);display:grid;gap:2px}
-.err{color:var(--bad)}
+.err{color:var(--bad)}.autorec{display:inline-flex;gap:6px;align-items:center;font:600 12px var(--sans);color:#fff;background:var(--bad);border-radius:10px;padding:2px 10px}.autorec[hidden]{display:none}.autorec i{width:8px;height:8px;border-radius:50%;background:#fff}
 .full{grid-column:1/-1}
 section.sz2{grid-column:span 2}section.sz3{grid-column:1/-1}@media (max-width:700px){section.sz2{grid-column:auto}}
 h2 .szc{display:inline-flex;gap:2px;margin-left:8px}h2>span:first-of-type{margin-left:auto}
 h2 .szc button{font:10px var(--mono);padding:1px 5px;border:1px solid var(--line);border-radius:3px;background:var(--bg);color:var(--dim);cursor:pointer}
 h2 .szc button.on{color:var(--accent);border-color:var(--accent)}
+.chatlog{min-height:160px;max-height:60vh;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:4px 2px;font:14px/1.45 var(--sans)}
+main.free .chatlog{max-height:none}
+.chatlog .u{align-self:flex-end;background:var(--accent);color:#fff;padding:6px 10px;border-radius:10px 10px 2px 10px;max-width:85%;white-space:pre-wrap;overflow-wrap:anywhere}
+.chatlog .a{align-self:flex-start;background:var(--bg);border:1px solid var(--line);padding:6px 10px;border-radius:10px 10px 10px 2px;max-width:92%;white-space:pre-wrap;overflow-wrap:anywhere}
+.chatlog .tl{font:12px var(--mono);color:var(--dim);overflow-wrap:anywhere}.chatlog .tl b{color:var(--fg);font-weight:500}.chatlog .tl .ok{color:var(--accent)}.chatlog .tl .no{color:var(--bad)}
+.chatlog .ph{display:flex;gap:6px;flex-wrap:wrap}.chatlog .ph img{width:140px;aspect-ratio:16/9;object-fit:cover;border-radius:4px;cursor:zoom-in;background:#000}
+.chatlog .meta{font:11px var(--mono);color:var(--dim)}.chatlog .err{color:var(--bad);font:12px var(--mono)}.chathint{color:var(--dim);font-size:12px}
+.chatform{display:grid;gap:6px;margin-top:6px}#chatin{width:100%;font:15px var(--sans);padding:8px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);resize:vertical}
+.chatbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.chatbar button,.chatbar select{font:13px var(--sans);padding:7px 12px;border-radius:6px}
+.chatstop{background:#a33!important;color:#fff!important;border-color:#a33!important;font-weight:700!important;padding:7px 20px!important}.chatstop:disabled{opacity:.4}
+#chatst.busy::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--accent);margin-right:6px;animation:chatp 1s infinite}
+@keyframes chatp{50%{opacity:.2}}
+@media (max-width:699px){main>#ctlbar{order:-2}main>#chatsec{order:-1;grid-column:1/-1}#chatin{font-size:16px;min-height:3.4em}.chatbar button,.chatbar select{padding:10px 14px;font-size:15px}.chatstop{flex:1}}
+.motchip{font:12px var(--mono);padding:3px 8px;border-radius:99px;border:1px solid var(--line);color:var(--fg);cursor:pointer;user-select:none}
+.motchip.warm{background:#4d3b12;border-color:#a77d1c;color:#ffe6a8}.motchip.hot{background:#5a1f1f;border-color:#a33;color:#ffd7d7;font-weight:700}
+.motchip.stale{color:var(--dim)}
+.motwarn{flex-basis:100%;order:3;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-weight:600;padding:8px 10px;border-radius:6px;background:#4d3b12;color:#ffe6a8}
+.motwarn.hot{background:#5a1f1f;color:#ffd7d7}.motwarn[hidden]{display:none}.motwarn button{font-weight:700;padding:6px 16px}
+.dogst{display:flex;gap:8px;align-items:center;font:12px var(--mono);color:var(--dim);flex-wrap:wrap}
+.dogst b{font:700 14px var(--sans);letter-spacing:.06em;padding:4px 12px;border-radius:6px;border:1px solid var(--line);color:var(--fg)}
+.dogst b.off{background:#5a1f1f;border-color:#a33;color:#ffd7d7}.dogst b.idle{background:#4d3b12;border-color:#a77d1c;color:#ffe6a8}
+.dogst b.active{background:#1f4d36;border-color:#2f8a5f;color:#c9f5dc}
+#deployov{position:fixed;inset:0;z-index:1000;background:rgba(10,12,14,.93);display:grid;place-items:center;padding:16px}#deployov[hidden]{display:none}
+#deployov>div{max-width:34em;text-align:center;display:grid;gap:12px;font:15px/1.5 var(--sans);color:var(--fg)}#deployov b{font-size:19px}
+#deployov small{color:var(--dim);font:12px var(--mono)}#deployov button{justify-self:center;padding:8px 22px;font-weight:600}
+.l515v{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px}.l515v figure{margin:0;min-width:0}
+.l515v img{width:100%;display:block;border-radius:4px;background:#000}.l515v figcaption{font:11px var(--mono);color:var(--dim);margin-top:4px}
+#l515f{width:100%;min-height:320px;border:0;display:block;background:transparent}#l515f[hidden]{display:none}
+.l515off[hidden]{display:none}  /* the bug behind "waiting for L515 frames…": display:grid beat [hidden] */
+.l515off{aspect-ratio:4/3;display:grid;place-items:center;border-radius:4px;background:var(--bg);border:1px dashed var(--line);color:var(--dim);font:12px var(--mono);text-align:center;padding:8px}
 .mknote{font:12px var(--mono);color:var(--dim);margin-top:6px}.mknote b{color:var(--warn);font-weight:600}
 h2 .grip{font-style:normal;font-size:14px;line-height:1;margin:-2px 6px 0 -2px;padding:0 2px;color:var(--dim);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}h2 .grip:hover{color:var(--accent)}
-main>section.dragging{opacity:.55;outline:2px dashed var(--accent);outline-offset:2px}body.dragging,body.dragging *{cursor:grabbing!important;user-select:none;-webkit-user-select:none}
+main.free{grid-template-columns:repeat(12,minmax(0,1fr));grid-template-rows:auto;grid-auto-rows:var(--rowh,40px);align-items:stretch}
+main.free>section:not(.ctlbar){display:flex;flex-direction:column;overflow:hidden;position:relative;min-height:0}
+/* the panel frame does not scroll; its body does, inside the frame's padding, so no scrollbar sits under the resize
+   handles (which live on the frame, in the padding, above the body) */
+.pbody{min-width:0}main.free .pbody{flex:1 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;margin-bottom:8px}  /* ends where the 20 px corner handle starts */
+main.free>section.ctlbar{grid-column:1/-1;grid-row:1}main.free>section[hidden]{display:none}
+main.free .fill{flex:1 1 0;min-height:80px}main.free #cam{max-height:none;aspect-ratio:auto;height:auto}
+main.free #l515f{min-height:120px}main.free .l515off{aspect-ratio:auto}
+main.free h2.draghd{cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}
+.rsz,.rsz-r,.rsz-b{display:none}
+main.free .rsz{display:block;position:absolute;right:0;bottom:0;width:20px;height:20px;cursor:nwse-resize;touch-action:none;z-index:6;
+ background:linear-gradient(135deg,transparent 52%,var(--dim) 52%,var(--dim) 60%,transparent 60%,transparent 70%,var(--dim) 70%,var(--dim) 78%,transparent 78%,transparent 86%,var(--dim) 86%,var(--dim) 94%,transparent 94%);
+ background-size:14px 14px;background-position:right 2px bottom 2px;background-repeat:no-repeat;opacity:.7;border-bottom-right-radius:6px}
+main.free .rsz:hover{opacity:1;background-color:color-mix(in srgb,var(--accent) 18%,transparent)}
+main.free .rsz-r{display:block;position:absolute;top:36px;right:0;bottom:20px;width:8px;cursor:ew-resize;touch-action:none;z-index:5}
+main.free .rsz-b{display:block;position:absolute;left:0;right:20px;bottom:0;height:8px;cursor:ns-resize;touch-action:none;z-index:5}
+main.free .rsz-r:hover,main.free .rsz-b:hover{background:color-mix(in srgb,var(--accent) 25%,transparent)}
+.lghost{pointer-events:none;border:1.5px dashed var(--accent);border-radius:6px;background:color-mix(in srgb,var(--accent) 8%,transparent);z-index:0}.lghost[hidden]{display:none}
+main>section.dragging{z-index:5;box-shadow:0 8px 30px rgba(0,0,0,.45);opacity:.85;outline:2px dashed var(--accent);outline-offset:2px}body.dragging,body.dragging *{cursor:grabbing!important;user-select:none;-webkit-user-select:none}
+#chkbtn{font:600 12px var(--sans);padding:3px 10px;border-radius:5px;border:1px solid var(--accent);background:var(--bg);color:var(--accent);cursor:pointer;margin-left:4px}#chkbtn:hover{background:var(--accent);color:var(--bg)}
+#chkpanel{position:fixed;z-index:60;top:56px;right:12px;width:min(440px,calc(100vw - 24px));max-height:calc(100vh - 72px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 10px 30px rgba(0,0,0,.5);padding:12px}
+#chkpanel h3{margin:0 0 8px;font-size:14px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+#chkpanel .row{display:grid;grid-template-columns:20px 1fr;gap:2px 8px;padding:6px 0;border-top:1px solid var(--line)}
+#chkpanel .ic{font-weight:700;text-align:center}#chkpanel .ok .ic{color:var(--accent)}#chkpanel .warn .ic{color:var(--warn)}#chkpanel .bad .ic{color:var(--bad)}#chkpanel .off .ic{color:var(--dim)}
+#chkpanel .lb{font-weight:600}#chkpanel .dt{grid-column:2;color:var(--dim);font-size:12px}#chkpanel .fx{grid-column:2;font-size:12px;color:var(--fg)}
+#chkpanel .bar2{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}#chkpanel .bar2 button{font:600 12px var(--sans);padding:5px 10px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer}
+#chkpanel .bar2 button:disabled{opacity:.5;cursor:default}#chkmsg{font-size:12px;color:var(--dim);margin-top:6px}
 #resetlayout{font:11px var(--mono);padding:3px 8px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--dim);cursor:pointer}#resetlayout:hover{color:var(--fg)}
 .mapzoom{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 6px;font:11px var(--mono);color:var(--dim)}
 .mapzoom button{font:12px var(--mono);min-width:28px;padding:3px 7px;border-radius:4px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer}
@@ -1312,14 +2761,26 @@ main>section.dragging{opacity:.55;outline:2px dashed var(--accent);outline-offse
 #dropviews figcaption{font:10px var(--mono);color:var(--dim);padding:2px}
 #drop button,#dropform button{font:12px var(--sans);padding:5px 9px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--fg);cursor:pointer}
 #dropform input[type=text],#plform input{flex:1 1 120px;min-width:0;font:13px var(--sans);padding:6px 8px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
-.legend b{font-weight:400}.lx{color:var(--x)}.ly{color:var(--y)}.lz{color:var(--z)}
+.legend b{font-weight:400}
+main>section.psel{outline:2px solid var(--accent,#4cc38a);outline-offset:2px}
+.selband{position:fixed;z-index:50;border:1px dashed var(--accent,#4cc38a);background:rgba(76,195,138,.10);pointer-events:none}
+#selnote{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:51;background:var(--panel,#1a1f25);border:1px solid var(--line,#2a313a);border-radius:6px;padding:6px 12px;font-size:13px}.lx{color:var(--x)}.ly{color:var(--y)}.lz{color:var(--z)}.lsnd{color:#a0aab9}.limp{color:var(--warn)}.limps{color:var(--bad)}
 </style></head><body>
-<header><h1>Go2 Live Sensors</h1><span class="sub" id="conn">connecting…</span>
-<div class="chips" id="chips"></div><button id="resetlayout" type="button" title="Put every panel back in its default place and size">Reset layout</button></header>
+<header><h1>Go2 Live Sensors</h1><span class="sub" id="conn">connecting…</span><span id="autorec" class="autorec" role="status" title="Every session with the dog is saved automatically to ~/oliver/go2_recordings (auto_*)" hidden><i></i>auto recording</span>
+<div id="chkpanel" hidden role="dialog" aria-label="Dog check"><h3><span id="chkhead">Checking…</span><button id="chkx" type="button" aria-label="Close" style="background:none;border:0;color:var(--dim);font-size:18px;cursor:pointer">×</button></h3><div id="chkrows"></div><div class="bar2"><button id="chkagain" type="button">Check again</button><button id="chkwake" type="button" title="Stops the dog, then reconnects the driver if it has no data and starts face blur, console and L515 if they are down">Reconnect</button></div><div id="chkmsg"></div></div><div class="dogst" id="dogst" role="status"><b id="dogstb">…</b><span id="dogstt"></span><span id="motst" class="motchip" role="button" tabindex="0" hidden title="Motor temperatures"></span><span id="l515stc"></span><span id="wdst"></span><button id="chkbtn" type="button" title="Check the dog, network, face blur, recording and cameras now">Check</button></div><div class="chips" id="chips"></div><button id="resetlayout" type="button" title="Put every panel back in its default place and size">Reset layout</button></header>
+<div id="selnote" role="status" hidden></div>
 <main>
 <section class="full ctlbar" id="ctlbar"><div id="ctltext">Control: checking…</div>
-<div class="ctlbtns"><button id="takeover">Take over</button><button id="handback" hidden>Hand back to agents</button></div><div class="battwarn" id="battwarn" role="alert" hidden><span id="battwarntxt"></span><button type="button" id="battwarnx" title="Hide until the next 10% drop">ok</button></div></section>
-<section class="full"><h2>Live camera <span id="camage"></span></h2><img id="cam" alt="Front camera stream"><div class="mknote" id="mknote"></div></section>
+<div class="ctlbtns"><button id="takeover">Take over</button><button id="handback" hidden>Hand back to agents</button></div><div class="motwarn" id="motwarn" role="alert" hidden><span id="motwarntxt"></span><button type="button" id="motlie" title="Lie the dog down (what the Drive panel's Lie down does)">Lie down</button></div><div class="battwarn" id="battwarn" role="alert" hidden><span id="battwarntxt"></span><button type="button" id="battwarnx" title="Hide until the next 10% drop">ok</button></div></section>
+<section class="full"><h2>Live camera <span id="camage"></span></h2><img id="cam" class="fill" alt="Front camera stream"><div class="mknote" id="mknote"></div></section>
+<section class="wide" id="l515sec"><h2>L515 depth camera <span id="l515st">checking…</span></h2>
+<iframe id="l515f" class="fill" title="L515 live view: colour, depth and 3-D point cloud (the bridge page, through this console)" hidden></iframe>
+<div class="l515off fill" id="l515off">checking…</div></section>
+<section class="wide" id="chatsec"><h2>Ask the dog <span id="chatst"></span></h2>
+<div id="chatlog" class="chatlog fill" aria-live="polite"><div class="chathint">Ask a question, or ask the dog to go somewhere or look for something. The agent only has the robot tools; Take over or STOP always wins.</div></div>
+<form id="chatform" class="chatform"><textarea id="chatin" rows="2" placeholder="Ask the dog… (Enter sends, Shift+Enter for a new line)" aria-label="Message for the dog's agent"></textarea>
+<div class="chatbar"><select id="chatmodel" aria-label="Model"><option value="opus">Opus</option><option value="sonnet">Sonnet</option></select>
+<button type="submit" id="chatsend">Send</button><button type="button" id="chatstop" class="chatstop" disabled>Stop</button><button type="button" id="chatnew">New conversation</button></div></form></section>
 <section class="wide"><h2>Drive <span id="dnote"></span></h2><div class="drive">
 <div class="pad" id="pad">
 <button data-k="q">↺<small>Q</small></button><button data-k="w">↑<small>W</small></button><button data-k="e">↻<small>E</small></button>
@@ -1355,15 +2816,17 @@ main>section.dragging{opacity:.55;outline:2px dashed var(--accent);outline-offse
 <strong>What to record</strong>
 <label><input type="checkbox" id="r_camera" checked> Camera <small>front camera, raw 1280×720 at ~5 fps, about 50 GB/hour</small></label>
 <label><input type="checkbox" id="r_lidar" checked> Lidar <small>point cloud at ~7 Hz, about 25 GB/hour</small></label>
+<label><input type="checkbox" id="r_l515" checked> L515 depth camera <small>colour JPEG + raw 16-bit depth at up to 10 fps, about 20 GB/hour (manual bags are not compressed); skipped if the L515 is off</small></label>
 <label><input type="checkbox" id="r_pose" checked> Robot pose <small>odometry, IMU, joints, transforms; tiny, needed to line lidar frames up</small></label>
 <small>Saved as ROS 2 bags in ~/oliver/go2_recordings on the control PC. These settings are remembered in this browser.</small>
+<small>Auto recording saves every session by itself (auto_* folders: camera as JPEG, lidar, pose, L515 colour + depth when it is on, console events; about 4 GB/hour, about 12 GB/hour with the L515). It starts when the dog connects and stops when it disconnects or has been idle for 4 minutes. Stop recording during it pauses it until the dog reconnects.</small>
 </div>
 <div class="past" id="past"></div></section>
-<section><h2>Lidar, top view <span id="cloudinfo"></span></h2><canvas id="cloud" width="600" height="600"></canvas>
+<section><h2>Lidar, top view <span id="cloudinfo"></span></h2><canvas id="cloud" class="fill" width="600" height="600"></canvas>
 <div class="legend">grid lines every 2 m · grey = open floor seen · yellow→red = obstacle 10 cm→1.2 m tall · arrow = robot heading</div></section>
 <section class="wide"><h2>Map <span id="mapinfo"></span></h2><div class="mapzoom"><button id="zin" type="button" title="Zoom in (or scroll on the map)">+</button><button id="zout" type="button" title="Zoom out">−</button><button id="zfit" type="button" title="Show the whole map">Fit</button><label><input type="checkbox" id="zfollow"> follow dog</label><span>labels</span><button id="lsm" type="button" title="Smaller labels">A−</button><button id="llg" type="button" title="Bigger labels">A+</button><label title="Turn the drawing so the room's walls run straight across and up; the map itself is unchanged">view <select id="zrot"><option value="north">North up</option><option value="room">Room square</option></select></label><button id="editpl" type="button" title="Drag places (and a selected object) on the map">Edit places</button><span id="zinfo"></span></div>
 <div class="edithint" id="edithint" hidden><span>drag a place's dot to move it · drag its arrow tip to turn it · drag the ◆ to move the thing itself · drag a selected object's centre ■ to move it · drag a tag's spot to move it, and drag the circle at the arrow tip so the arrow points out of the tag's printed face, into the room · Esc or the button to finish</span><button type="button" id="addobj" title="Then click the map where the object or marker is">Add object</button><label><input type="checkbox" id="snapw" checked> snap to walls</label><small>hold Shift to place freely</small></div>
-<div class="maplayers"><span>Show:</span><label title="Desk and table tops"><input type="checkbox" data-layer="mid"><i style="background:rgb(230,140,40)"></i>Desk tops</label><label title="Shelves, cabinet tops, door frames"><input type="checkbox" data-layer="high"><i style="background:rgb(160,90,220)"></i>High</label><label title="Ceiling height: darker = lower"><input type="checkbox" data-layer="ceiling"><i style="background:linear-gradient(90deg,#444,#ccc)"></i>Ceiling</label><label title="Labelled objects; click one to rename, relabel, confirm or delete it"><input type="checkbox" data-layer="objects"><i style="border:1.5px dashed var(--warn)"></i>Objects</label></div><canvas id="map" width="600" height="600"></canvas>
+<div class="maplayers"><span>Show:</span><label title="Desk and table tops"><input type="checkbox" data-layer="mid"><i style="background:rgb(230,140,40)"></i>Desk tops</label><label title="Shelves, cabinet tops, door frames"><input type="checkbox" data-layer="high"><i style="background:rgb(160,90,220)"></i>High</label><label title="Ceiling height: darker = lower"><input type="checkbox" data-layer="ceiling"><i style="background:linear-gradient(90deg,#444,#ccc)"></i>Ceiling</label><label title="Labelled objects; click one to rename, relabel, confirm or delete it"><input type="checkbox" data-layer="objects"><i style="border:1.5px dashed var(--warn)"></i>Objects</label></div><canvas id="map" class="fill" width="600" height="600"></canvas>
 <div class="legend" id="maplegend">white = open floor · black = walls and furniture · grey = not seen yet · arrow = robot · dots = places (line to where the dog stands to see it) · dashed = agent route · green / red squares = what the lidar sees now clears / adds for route planning · click the map to mark a place</div>
 <div class="mapctl"><span id="mapstatus" class="mapstatus"></span>
 <button data-map="new" data-when="idle">Start new map</button><button data-map="extend" data-when="idle">Extend map</button>
@@ -1414,14 +2877,17 @@ main>section.dragging{opacity:.55;outline:2px dashed var(--accent);outline-offse
 <section><h2>Places <span id="plnote"></span></h2><div id="places"></div>
 <form id="plform"><input id="plid" type="text" placeholder="name, e.g. Sofa 2" maxlength="60" required><input id="pldesc" type="text" placeholder="what is here"><button>Save this spot</button></form>
 <div class="legend">Saves where the dog stands now, and guesses where the thing is: the first wall or furniture straight ahead of the camera. To mark a place later, click the thing on the map instead. Click a place here to show its camera cone. Agents read this list.</div></section>
-<section><h2>Orientation (IMU)</h2><canvas id="rpyplot" width="600" height="180"></canvas>
-<div class="legend"><b class="lx">roll</b><b class="ly">pitch</b><b class="lz">yaw</b> · last 20 s, degrees</div>
+<section><h2>Orientation (IMU)<span> and sound</span></h2><canvas id="rpyplot" class="fill" width="600" height="180"></canvas>
+<div class="legend"><b class="lx">roll</b><b class="ly">pitch</b><b class="lz">yaw</b><b class="lsnd">mic loudness</b><b class="limp">▲ impulse</b><b class="limps">▲ impulse, standing</b> · last 20 s</div>
 <dl class="kv" id="imu" style="margin-top:10px"></dl></section>
 <section><h2>Odometry</h2><dl class="kv" id="odom"></dl></section>
 <section><h2>Body state</h2><dl class="kv" id="state"></dl></section>
 <section><h2>Foot contact force</h2><div class="feet" id="feet"></div></section>
 <section><h2>Joint angles (rad)</h2><table id="joints"></table></section>
 </main>
+<div id="deployov" role="alertdialog" aria-live="assertive" hidden><div><b>Deploying a new console version, driving is paused.</b>
+<span id="deploytxt">This page reloads by itself.</span><small id="deploymsg"></small>
+<button type="button" id="deploystop" title="The console already stopped the dog; this sends STOP again">STOP the dog</button></div></div>
 <script>
 const $=id=>document.getElementById(id);
 const deg=v=>(v*180/Math.PI).toFixed(1);
@@ -1429,19 +2895,33 @@ const f=(v,n=2)=>(v>=0?' ':'')+Number(v).toFixed(n);
 const kv=(el,rows)=>{el.innerHTML=rows.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('')};
 const hist=[];const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
-function plotRPY(){const c=$('rpyplot'),g=c.getContext('2d'),W=c.width,H=c.height;g.clearRect(0,0,W,H);
+const ahist=[];let audT=0;   // [t, rms, onset x, dog still] per 10 ms mic window, last 20 s (mic clock)
+function addAudio(au,still){if(!au||!au.w)return;for(const w of au.w)if(w[0]>audT){audT=w[0];ahist.push([w[0],w[1],w[2],still])}
+ while(ahist.length&&audT-ahist[0][0]>20)ahist.shift()}
+const IMPX=4;
+function plotRPY(){const c=$('rpyplot');if(FREE){const r=c.getBoundingClientRect();if(r.width>50&&r.height>50&&(Math.abs(c.width-r.width)>2||Math.abs(c.height-r.height)>2)){c.width=Math.round(r.width);c.height=Math.round(r.height)}}
+ else if(c.width!==600||c.height!==180){c.width=600;c.height=180}
+ const g=c.getContext('2d'),W=c.width,H=c.height;g.clearRect(0,0,W,H);
  const now=performance.now()/1000;g.strokeStyle=css('--line');g.lineWidth=1;
  [-30,0,30].forEach(d=>{const y=H/2-d/45*(H/2);g.beginPath();g.moveTo(0,y);g.lineTo(W,y);g.stroke();
   g.fillStyle=css('--dim');g.font='11px monospace';g.fillText(d+'°',4,y-3)});
  ['--x','--y','--z'].forEach((col,i)=>{g.strokeStyle=css(col);g.lineWidth=1.6;g.beginPath();
   hist.forEach((h,j)=>{const x=W-(now-h.t)/20*W,y=H/2-Math.max(-45,Math.min(45,h.v[i]*180/Math.PI))/45*(H/2);
-   j?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()})}
+   j?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()});
+ if(ahist.length){const bh=H*0.38,db=v=>Math.max(0,Math.min(1,(20*Math.log10(Math.max(v,1))-50)/40));  // 50..90 dB
+  g.fillStyle=css('--snd')||'rgba(150,150,150,.45)';g.beginPath();g.moveTo(W,H);
+  ahist.forEach(a=>{g.lineTo(W-(audT-a[0])/20*W,H-db(a[1])*bh)});g.lineTo(W-(audT-ahist[0][0])/20*W,H);g.closePath();g.fill();
+  let last=-1;ahist.forEach((a,i)=>{if(a[2]<IMPX||a[0]-last<0.25)return;last=a[0];const x=W-(audT-a[0])/20*W,y=H-db(a[1])*bh-4;
+   g.fillStyle=a[3]?(css('--bad')||'#e5534b'):(css('--warn')||'#d29922');g.beginPath();g.moveTo(x,y);g.lineTo(x-5,y-9);g.lineTo(x+5,y-9);g.closePath();g.fill();
+   g.font='10px monospace';g.fillText(a[2].toFixed(0)+'×',x+6,y-2)})}}
 
 // draw canvases at their on-screen size (sharp at any panel size); returns the size in CSS px
 // (square, but never taller than most of the window)
-function fit(c){const dpr=window.devicePixelRatio||1,w=Math.max(100,Math.round(c.getBoundingClientRect().width||600)),
- h=Math.min(w,Math.max(300,Math.round(innerHeight*0.85))),nw=Math.round(w*dpr),nh=Math.round(h*dpr);
- if(c.width!==nw||c.height!==nh){c.width=nw;c.height=nh;c.style.height=h+'px'}c.getContext('2d').setTransform(dpr,0,0,dpr,0,0);return [w,h]}
+function fit(c){const dpr=window.devicePixelRatio||1,rc=c.getBoundingClientRect(),w=Math.max(100,Math.round(rc.width||600)),
+ fill=FREE&&c.classList.contains('fill'),   // free layout: the panel decides the size; the canvas fills it
+ h=fill?Math.max(80,Math.round(rc.height)):Math.min(w,Math.max(300,Math.round(innerHeight*0.85))),nw=Math.round(w*dpr),nh=Math.round(h*dpr);
+ if(fill&&c.style.height)c.style.height='';
+ if(c.width!==nw||c.height!==nh){c.width=nw;c.height=nh;if(!fill)c.style.height=h+'px'}c.getContext('2d').setTransform(dpr,0,0,dpr,0,0);return [w,h]}
 function plotCloud(cl,od){const c=$('cloud'),W=Math.min(...fit(c)),g=c.getContext('2d'),R=8,s=W/(2*R);g.clearRect(0,0,c.width,c.height);
  g.strokeStyle=css('--line');g.lineWidth=1;for(let m=-R;m<=R;m+=2){const p=W/2+m*s;
   g.beginPath();g.moveTo(p,0);g.lineTo(p,W);g.moveTo(0,p);g.lineTo(W,p);g.stroke()}
@@ -1567,6 +3047,10 @@ function plotMap(m,p){const c=$('map'),[W,H]=fit(c),g=c.getContext('2d');g.clear
   g.save();g.translate(px,py);g.rotate(RR-p.yaw);g.fillStyle=css('--bad');
   g.beginPath();g.moveTo(12,0);g.lineTo(-8,6);g.lineTo(-4,0);g.lineTo(-8,-6);g.closePath();g.fill();g.restore()}}
 mapImg.onload=()=>plotMap(lastMap,lastPose);let lastMap=null,lastPose=null,lastCloud=null,MARKERS=[];
+// patrol chip (header): the open patrol, its time left and why it stopped (go2_patrol.Patrols.brief)
+function patrolChip(p){if(!p)return '';const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+ const ended=p.state==='ended',why=ended?p.stop_reason:p.halt||(p.state==='grace'?'lease lapsed, grace':'');
+ return `<span class="chip ${ended?'dead':p.halt||p.state==='grace'?'stale':'ok'}" title="patrol by ${esc(p.client)}">patrol ${esc(p.patrol_id)} · ${ended?'ended':Math.round(p.time_left_s/60*10)/10+' min left'}${why?' · '+esc(why):''}</span>`}
 // battery chip (header) and low-battery notice (control bar); battery is null until the driver reports it
 function battChip(b){if(!b||b.soc==null)return '<span class="chip dead" title="no battery reading yet">battery —</span>';
  const soc=Math.round(b.soc),cls=b.stale?'stale':soc>50?'bhi':soc>=20?'stale':'dead',chg=b.current_ma>0;
@@ -1581,17 +3065,27 @@ function battWarn(b){const el=$('battwarn');if(!b||b.soc==null||b.stale){el.hidd
 $('battwarnx').addEventListener('click',()=>{$('battwarn').hidden=true});
 const FEET=['FR','FL','RR','RL'];const SENS=['imu','odom','state','joints','cloud','camera'];
 function render(d){const a=d.age||{};
+ if(deployCheck(d))return;
+ if(window.__DRAG){PENDING=d;return}
+ if(!CHAT.busy){const o=(d.agents||{}).owner;$('chatst').textContent=o&&o.kind==='human'?'agents locked out: press Hand back to agents so it can move':''}     // a panel is being dragged: no DOM/canvas updates until it is dropped
+ renderDog(d,a);
+ if(d.l515)renderL515(d.l515);
  if(d.rec)renderRec(d.rec);if(d.agents)renderAgents(d.agents);
  if(d.control){ctl=d.control;$('avoid').checked=ctl.avoid;if(ctl.speed)showSpeed(ctl.speed,ctl.speeds);
   const lk=ctl.look_deg||0,bp=d.imu?Math.round(d.imu.rpy[1]*180/Math.PI):null;
   $('lookstate').textContent=(lk?`${Math.abs(lk)}° ${lk>0?'up':'down'}`:'level')+(bp!=null?` · body pitch ${bp>0?'+':''}${bp}°`:'');
   const other=ctl.driver&&ctl.driver!==CLIENT;if(allowed)$('dnote').textContent=other?`driving: ${ctl.driver_ip}`:(ctl.driver?'you are driving':'');}
  $('chips').innerHTML=SENS.map(k=>{const t=a[k];const cls=t==null?'dead':t<1.5?'ok':t<5?'stale':'dead';
-  return `<span class="chip ${cls}">${k} ${t==null?'—':t<1.5?'live':t.toFixed(0)+'s'}</span>`}).join('')+battChip(d.battery);
+  return `<span class="chip ${cls}">${k} ${t==null?'—':t<1.5?'live':t.toFixed(0)+'s'}</span>`}).join('')+battChip(d.battery)+patrolChip(d.patrol);
  battWarn(d.battery);
  if(d.imu){const i=d.imu;hist.push({t:performance.now()/1000,v:i.rpy});while(hist.length&&performance.now()/1000-hist[0].t>20)hist.shift();
+  const sp=d.state&&d.state.velocity?Math.hypot(d.state.velocity[0],d.state.velocity[1]):null;
+  addAudio(d.audio,sp!=null&&sp<0.05);
+  const imp=ahist.filter(a=>a[2]>=IMPX),li=imp[imp.length-1],lvl=ahist.length?ahist.slice(-10).reduce((m,a)=>Math.max(m,a[1]),0):null;
   kv($('imu'),[['roll / pitch / yaw (°)',`${deg(i.rpy[0])} / ${deg(i.rpy[1])} / ${deg(i.rpy[2])}`],
-   ['gyro (rad/s)',i.gyro.map(v=>f(v)).join(' ')],['accel (m/s²)',i.acc.map(v=>f(v)).join(' ')],['IMU temp (°C)',i.temp]])}
+   ['gyro (rad/s)',i.gyro.map(v=>f(v)).join(' ')],['accel (m/s²)',i.acc.map(v=>f(v)).join(' ')],
+   ['sound now',lvl==null?'no mic data':`${(20*Math.log10(Math.max(lvl,1))).toFixed(0)} dB (RMS ${lvl})`],
+   ['last impulse',li?`${(audT-li[0]).toFixed(1)} s ago, ${li[2].toFixed(0)}× ${li[3]?'while standing still':'while moving'}`:'none in 20 s']])}
  plotRPY();
  if(d.odom){const o=d.odom;kv($('odom'),[['frame',o.frame],['x / y / z (m)',o.pos.map(v=>f(v)).join(' ')],
   ['heading (°)',deg(o.yaw)],['vx / vy (m/s)',f(o.vel[0])+' '+f(o.vel[1])],['turn rate (rad/s)',f(o.vel[2])]])}
@@ -1610,17 +3104,154 @@ function render(d){const a=d.age||{};
 
 // The camera <img> stream does not reconnect by itself when the console restarts; restart it whenever the event stream (re)connects.
 async function camLoop(){let after=0;const cam=$('cam');
- for(;;){try{const r=await fetch('/camera.jpg?after='+after,{cache:'no-store'});
+ for(;;){if(document.hidden||window.__DRAG){await new Promise(f=>setTimeout(f,1000));continue}
+  try{const r=await fetch('/camera.jpg?after='+after,{cache:'no-store'});
+   if(r.status===200&&window.__DRAG){await r.blob();continue}   // a frame that arrives mid-drag is dropped (next one is newer)
    if(r.status===200){after=+r.headers.get('X-Frame-T')||0;const u=URL.createObjectURL(await r.blob()),old=cam.src;
      cam.src=u;if(old.startsWith('blob:'))URL.revokeObjectURL(old)}
    else if(r.status!==204)throw new Error(r.status)}
   catch(e){after=0;await new Promise(f=>setTimeout(f,1000))}}}
 camLoop();
-function connect(){const es=new EventSource('/events');es.onopen=()=>{$('conn').textContent='streaming from '+location.host};
+// L515 depth camera: the bridge page (colour, depth, 3-D cloud) in an iframe, proxied by the console at /l515/
+// (one port). Loaded only while the L515 is online and this tab is visible, so it never holds connections otherwise.
+let L515ON=false;
+function l515Frame(){const f=$('l515f'),want=L515ON&&!document.hidden;
+ if(want&&f.hidden){f.src='/l515/';f.hidden=false;$('l515off').hidden=true}
+ else if(!want&&!f.hidden){f.hidden=true;f.src='about:blank';$('l515off').hidden=false}}
+function renderL515(l){L515ON=!!l.online;
+ $('l515st').textContent=l.online?`${l.fps!=null?l.fps.toFixed(1):'?'} fps · frame ${l.age_s!=null?l.age_s.toFixed(1):'?'} s old${l.depth?' · depth '+l.depth:''}`
+  :l.bridge?'L515 offline (bridge running, no frames from the Pi)':'L515 offline';
+ if(!l.online)$('l515off').textContent=l.bridge?'L515 offline: no frames from the Pi':'L515 offline: start the Pi sender, then scripts/run_pc.sh in l515_go2_pi4_bridge';
+ l515Frame()}
+// outside the free layout the iframe takes its content's height (same origin through the proxy)
+$('l515f').addEventListener('load',()=>{try{const d=$('l515f').contentDocument;if(!d||!d.body)return;
+ new ResizeObserver(()=>{if(!FREE)$('l515f').style.height=d.documentElement.scrollHeight+'px'}).observe(d.body)}catch(e){}});
+// Dog on/off/idle, computed here from the ages the page already gets: off when odom is over 10 s old, idle after
+// 30 s with no motion, posture change or command (the server's idle clock), else active.
+const dur=s=>s==null?'?':s<90?Math.round(s)+' s':s<5400?Math.round(s/60)+' min':(s/3600).toFixed(1)+' h';
+function renderDog(d,a){const ds=d.dog_status||{},odom=a.odom,idle=ds.idle_s!=null?ds.idle_s:(d.rec&&d.rec.auto_info||{}).idle_s;
+ const st=odom==null||odom>10?'off':idle==null||idle>=30?'idle':'active',b=$('dogstb');
+ b.className=st;b.textContent=st==='off'?'DOG OFF':st==='idle'?'IDLE':'ACTIVE';
+ $('dogstt').textContent=st==='off'?(odom==null?'no data':`no data for ${dur(odom)}`):st==='idle'?`idle ${dur(idle)}`:'';
+ const l=d.l515||{},w=d.watchdog,wfresh=w&&Date.now()/1000-w.received_t<60;
+ $('l515stc').textContent='L515 '+(wfresh&&w.l515_asleep?'asleep':l.online?'online':'offline');
+ $('wdst').textContent=wfresh&&w.last_action?'watchdog: '+w.last_action:'';
+ renderMotors(d.motors,a.motors,d.imu&&d.imu.temp)}
+// 12-12: Check button: GET /check runs every health check on the server and lists what is wrong and how to fix it.
+// Reconnect: POST /check/reconnect (stops the dog; the host watchdog then runs go2_wake.sh). Re-checks while waiting.
+const CHK={busy:false,timer:null,until:0};
+const chkEsc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function runCheck(){if(CHK.busy)return;CHK.busy=true;$('chkpanel').hidden=false;$('chkagain').disabled=true;
+ if(!$('chkrows').children.length)$('chkhead').textContent='Checking…';let j;
+ try{j=await (await fetch('/check',{cache:'no-store'})).json()}catch(e){$('chkhead').textContent='The console did not answer';CHK.busy=false;$('chkagain').disabled=false;return}
+ const ic={ok:'✓',warn:'!',bad:'✗',off:'–'},n=j.items.filter(i=>i.level==='bad'||i.level==='warn').length;
+ $('chkhead').textContent=(j.level==='ok'?'All good':j.level==='bad'?'Problem':'Mostly fine')+` · ${new Date(j.t*1000).toLocaleTimeString()}`;
+ $('chkrows').innerHTML=j.items.map(i=>`<div class="row ${i.level}"><span class="ic">${ic[i.level]||'?'}</span><span class="lb">${chkEsc(i.label)}</span><span class="dt">${chkEsc(i.detail)}</span>${i.fix&&i.level!=='ok'?`<span class="fx">→ ${chkEsc(i.fix)}</span>`:''}</div>`).join('');
+ const w=j.wake||{};$('chkwake').disabled=!allowed||!w.watchdog_ok;
+ $('chkwake').title=!allowed?'Reconnect needs a device that may drive (Enable driving)':!w.watchdog_ok?'The watchdog is not running, so Reconnect cannot work':$('chkwake').title;
+ if(Date.now()<CHK.until)$('chkmsg').textContent=`Reconnecting… (watchdog: ${w.last_action||'—'}). Re-checking every 5 s.`;
+ else if(CHK.until){CHK.until=0;clearInterval(CHK.timer);CHK.timer=null;$('chkmsg').textContent=`Reconnect finished or timed out (watchdog: ${w.last_action||'—'}).`}
+ CHK.busy=false;$('chkagain').disabled=false}
+$('chkbtn').addEventListener('click',()=>{if(!$('chkpanel').hidden&&!CHK.busy&&!CHK.timer){$('chkpanel').hidden=true;return}runCheck()});
+$('chkagain').addEventListener('click',runCheck);
+$('chkx').addEventListener('click',()=>{$('chkpanel').hidden=true});
+$('chkwake').addEventListener('click',async()=>{if(!confirm('Reconnect? This stops the dog first. The driver is restarted only if it gets no data.'))return;
+ $('chkwake').disabled=true;$('chkmsg').textContent='Asking the watchdog…';let j={};
+ try{j=await (await fetch('/check/reconnect',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json()}catch(e){}
+ if(j.result!=='requested'){$('chkmsg').textContent=j.result==='no_watchdog'?'The watchdog is not running, so nothing will reconnect.':'Reconnect was refused: '+(j.reason||'no answer');return}
+ CHK.until=Date.now()+150000;clearInterval(CHK.timer);CHK.timer=setInterval(runCheck,5000);runCheck()});
+// Motors: header chip (tap for per-leg max) and a banner when hot. Lie down only on a person's click, never by itself.
+const MOTWARN=60,MOTHOT=70;let MOTLEGS=false;
+const mname=n=>n?n.replace('_',' '):'?';
+function renderMotors(m,age,imuT){const c=$('motst'),b=$('motwarn');
+ if(!m||m.max==null){c.hidden=true;b.hidden=true;return}
+ const stale=m.stale||age==null||age>10,wc=m.warn_c||MOTWARN,hc=m.hot_c||MOTHOT,lvl=stale?'stale':m.max>=hc?'hot':m.max>=wc?'warm':'';
+ c.hidden=false;c.className='motchip '+lvl;
+ const legs=['FL','FR','RL','RR'].map(l=>`${l} ${m.legs&&m.legs[l]!=null?m.legs[l]:'?'}°`).join(' · ');
+ c.textContent=stale?'Motors: no data':MOTLEGS?'Motors '+legs:`Motors ${m.max} °C`;c.title=`Hottest: ${mname(m.hottest)} ${m.max} °C · per leg: ${legs}`+(m.err&&m.err.length?` · lost packets: ${m.err.join(', ')}`:'')+(stale?' (no fresh data)':'')+(imuT!=null?` · IMU ${imuT} °C`:'');
+ const show=!stale&&(lvl==='warm'||lvl==='hot');b.hidden=!show;b.className='motwarn'+(lvl==='hot'?' hot':'');
+ if(show)$('motwarntxt').textContent=`Motors ${lvl==='hot'?'very hot':'hot'} (${mname(m.hottest)} ${m.max} °C): lie the dog down to let it cool`}
+$('motst').addEventListener('click',()=>{MOTLEGS=!MOTLEGS});
+$('motlie').addEventListener('click',()=>{post({action:'lie'});$('dstat').textContent='Lie down (motors hot)'});
+// Deploys: the console sends boot_id (new per start) and deploying {t, msg}. While deploying: overlay, no driving.
+// A new boot id, or getting data again after the console was down, reloads the page (new page code).
+var PENDING=null;   // latest /events data held back during a panel drag
+var DEPLOY=false,BOOT=null,lastMsg=Date.now(),wasDown=false;
+function deployCheck(d){lastMsg=Date.now();
+ if(d.boot_id){if(BOOT&&d.boot_id!==BOOT){location.reload();return true}BOOT=d.boot_id}
+ if(wasDown){location.reload();return true}
+ DEPLOY=!!d.deploying;$('deployov').hidden=!DEPLOY;
+ if(DEPLOY){if(armed||held.size)setArmed(false);$('deploymsg').textContent=d.deploying.msg||''}
+ return false}
+setInterval(()=>{if(document.hidden)return;const down=Date.now()-lastMsg;
+ if(down>5000){wasDown=true;fetch('/state.json',{cache:'no-store'}).then(r=>r.ok&&location.reload()).catch(()=>{})}
+ if(DEPLOY){setArmed(false);$('deploytxt').textContent=down>60000?'The console has not come back after a minute. Reload this page by hand; if it still does not load, check the console on the control PC.':'This page reloads by itself.'}},3000);
+$('deploystop').addEventListener('click',()=>post({action:'stop'}));
+// "Ask the dog": chat with a Claude agent run by go2_agent_chat.py on the host (proxied at /agentchat/). The agent only
+// has the robot tools; the console's agent rules apply (Take over / STOP win). Stop kills the run and stops the dog.
+const CHAT={session:null,run:null,from:0,busy:false,tools:{}};
+try{CHAT.session=localStorage.getItem('go2chat')||null;const m=localStorage.getItem('go2chatmodel');if(m)$('chatmodel').value=m}catch(e){}
+const cesc=t=>String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function chatAdd(cls,html){const d=document.createElement('div');d.className=cls;d.innerHTML=html;const L=$('chatlog');
+ const stick=L.scrollHeight-L.scrollTop-L.clientHeight<60;L.appendChild(d);if(stick)L.scrollTop=L.scrollHeight;return d}
+function chatBusy(b,txt){CHAT.busy=b;$('chatst').className=b?'busy':'';$('chatst').textContent=txt||(b?'working…':'');
+ $('chatstop').disabled=!b;$('chatsend').disabled=b}
+const argtxt=a=>Object.entries(a||{}).filter(([k,v])=>v!==''&&v!=null).map(([k,v])=>typeof v==='string'?v:k+'='+JSON.stringify(v)).join(' ');
+function chatEvent(e){
+ if(e.kind==='user')chatAdd('u',cesc(e.text));
+ else if(e.kind==='text')chatAdd('a',cesc(e.text));
+ else if(e.kind==='tool'){CHAT.tools[e.id]=chatAdd('tl',`› <b>${cesc(e.name)}</b> ${cesc(argtxt(e.args))} <span>…</span>`);chatBusy(true,e.name+'…')}
+ else if(e.kind==='tool_result'){const el=CHAT.tools[e.id];if(el){const s=el.querySelector('span');s.className=e.ok?'ok':'no';
+   s.textContent=e.ok?'done':'refused: '+e.summary.slice(0,140);s.title=e.summary}chatBusy(true,'thinking…')}
+ else if(e.kind==='photo'){let row=$('chatlog').lastElementChild;if(!row||!row.classList.contains('ph'))row=chatAdd('ph','');
+   const i=document.createElement('img');i.src=e.url;i.alt='Photo the agent took';i.loading='lazy';i.onclick=()=>open(e.url,'_blank');row.appendChild(i)}
+ else if(e.kind==='result')chatAdd('meta',`${e.is_error?'error · ':''}${e.duration_s!=null?e.duration_s+' s':''}${e.turns?' · '+e.turns+' turns':''}${e.cost_usd!=null?' · $'+e.cost_usd.toFixed(3):''}`);
+ else if(e.kind==='error')chatAdd('err',cesc(e.text));
+ else if(e.kind==='stopped')chatAdd('err','stopped'+(e.killed?' (agent ended)':'')+'; STOP sent to the dog');
+ else if(e.kind==='start')chatBusy(true,'thinking…')}
+async function chatPoll(run){CHAT.run=run;CHAT.from=0;chatBusy(true);
+ while(CHAT.run===run){try{const r=await fetch(`/agentchat/chat/stream?run=${run}&from=${CHAT.from}`,{cache:'no-store'});
+   if(!r.ok)throw new Error(r.status);const j=await r.json();j.events.forEach(chatEvent);CHAT.from=j.next;if(j.done)break}
+  catch(e){await new Promise(f=>setTimeout(f,1500))}}
+ if(CHAT.run===run){CHAT.run=null;chatBusy(false)}}
+async function chatSend(){const text=$('chatin').value.trim();if(!text||CHAT.busy)return;
+ const model=$('chatmodel').value;try{localStorage.setItem('go2chatmodel',model)}catch(e){}
+ chatBusy(true,'starting…');let r,j;
+ try{r=await fetch('/agentchat/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({session:CHAT.session,text,model})});j=await r.json()}
+ catch(e){chatAdd('err','could not reach the console');chatBusy(false);return}
+ if(!r.ok){chatAdd('err',cesc(j.error||('error '+r.status)));chatBusy(false);if(r.status===409&&j.run)chatPoll(j.run);return}
+ $('chatin').value='';CHAT.session=j.session;try{localStorage.setItem('go2chat',j.session)}catch(e){}
+ const h=$('chatlog').querySelector('.chathint');if(h)h.remove();chatPoll(j.run)}
+$('chatform').addEventListener('submit',e=>{e.preventDefault();chatSend()});
+$('chatin').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();chatSend()}});
+$('chatstop').addEventListener('click',async()=>{const run=CHAT.run;chatBusy(true,'stopping…');
+ // the runner kills the agent and sends STOP to the console (agents may still drive after: the next chat works);
+ // if the runner can't be reached, the page's own STOP halts the dog (and locks agents out until Hand back)
+ let ok=false;try{ok=(await fetch('/agentchat/chat/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run})})).ok}catch(e){}
+ if(!ok)post({action:'stop'});if(!CHAT.run)chatBusy(false)});
+$('chatnew').addEventListener('click',()=>{if(CHAT.busy)return;CHAT.session=null;try{localStorage.removeItem('go2chat')}catch(e){}
+ $('chatlog').innerHTML='<div class="chathint">New conversation.</div>'});
+(async()=>{try{if(CHAT.session){const r=await fetch('/agentchat/chat/conv?session='+CHAT.session,{cache:'no-store'});
+   if(r.ok){const j=await r.json();$('chatlog').innerHTML='';j.runs.forEach(x=>x.events.forEach(chatEvent));chatBusy(false)}else CHAT.session=null}
+  const s=await(await fetch('/agentchat/chat/status',{cache:'no-store'})).json();
+  if(s.busy&&s.run&&s.session===CHAT.session){$('chatlog').innerHTML='';const r=await fetch('/agentchat/chat/conv?session='+s.session);
+   const j=await r.json();j.runs.filter(x=>x.run!==s.run).forEach(x=>x.events.forEach(chatEvent));chatPoll(s.run)}
+  else if(s.busy)chatBusy(false,'agent busy with another conversation')}
+ catch(e){$('chatst').textContent='agent runner offline'}})();
+
+// Browsers allow 6 connections per host:port (HTTP/1.1). /events holds one for as long as the tab is open, so with
+// six console tabs nothing else (camera, L515 frames) ever loaded: "waiting for L515 frames…" forever (2026-11-16).
+// Background tabs now close their stream and pause their image loops; they catch up when shown again.
+let ES=null;
+function connect(){if(ES)return;const es=ES=new EventSource('/events');es.onopen=()=>{$('conn').textContent='streaming from '+location.host};
  es.onmessage=e=>render(JSON.parse(e.data));es.onerror=()=>{$('conn').textContent='disconnected, retrying…'}}
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){if(ES){ES.close();ES=null}$('conn').textContent='paused while this tab is in the background'}
+ else{lastMsg=Date.now();connect()}
+ l515Frame()});
 connect();
 
-const GROUPS=['camera','lidar','pose'];
+const GROUPS=['camera','lidar','l515','pose'];
 try{const saved=JSON.parse(localStorage.getItem('recGroups')||'null');if(saved)GROUPS.forEach(g=>$('r_'+g).checked=saved.includes(g))}catch(e){}
 GROUPS.forEach(g=>$('r_'+g).addEventListener('change',()=>{try{localStorage.setItem('recGroups',JSON.stringify(GROUPS.filter(x=>$('r_'+x).checked)))}catch(e){}}));
 $('gear').addEventListener('click',()=>{const h=!$('settings').hidden;$('settings').hidden=h;$('gear').setAttribute('aria-expanded',String(!h))});
@@ -1630,9 +3261,13 @@ $('recbtn').addEventListener('click',async()=>{const body=recRunning?{record:fal
   if(!r.ok){const t=await r.text();const m=t.match(/<p>Message: (.*?)\./);$('recnote').innerHTML=`<span class="err">${m?m[1]:'Could not start ('+r.status+')'}</span>`}else $('recnote').textContent=''}
  finally{$('recbtn').disabled=false}});
 const hms=s=>[Math.floor(s/3600),Math.floor(s/60)%60,s%60].map(v=>String(v).padStart(2,'0')).join(':');
+const AUTOTXT={off:'Auto recording is off (GO2_AUTO_REC=0)',waiting_for_dog:'Auto recording starts when the dog connects',
+ paused_until_reconnect:'Auto recording paused until the dog reconnects',disk_low:'Auto recording not started: disk below the free-space floor',
+ manual_recording:'Auto recording waits for this manual recording',idle:'Auto recording stopped while the dog is idle; resumes when it moves'};
 function renderRec(r){recRunning=r.running;$('recbtn').classList.toggle('on',r.running);$('recbtn').querySelector('span').textContent=r.running?'Stop recording':'Record';
- $('recinfo').innerHTML=r.running?`<b>${hms(r.secs)}</b> · ${r.mb>1000?(r.mb/1000).toFixed(1)+' GB':r.mb+' MB'} · ${r.groups.join(', ')} · started from ${r.by}`
-  :(r.error?`<span class="err">${r.error}</span> · `:'')+(r.free_gb!=null?`${r.free_gb} GB free`:'');
+ const a=r.auto_info||{};$('autorec').hidden=!r.auto;
+ $('recinfo').innerHTML=r.running?`${r.auto?'<b class="err">auto recording</b> · ':''}<b>${hms(r.secs)}</b> · ${r.mb>1000?(r.mb/1000).toFixed(1)+' GB':r.mb+' MB'} · ${r.auto?'camera (JPEG), lidar, pose'+(L515ON?', L515':''):r.groups.join(', ')+' · started from '+r.by}`
+  :(r.error?`<span class="err">${r.error}</span> · `:'')+(AUTOTXT[a.state]?AUTOTXT[a.state]+' · ':'')+(r.free_gb!=null?`${r.free_gb} GB free`:'');
  $('past').innerHTML=r.past.length?'Saved recordings:<br>'+r.past.map(p=>`${p.name} · ${p.mb>1000?(p.mb/1000).toFixed(1)+' GB':p.mb+' MB'}`).join('<br>'):''}
 
 const DIR={w:[1,0,0],s:[-1,0,0],a:[0,1,0],d:[0,-1,0],q:[0,0,1],e:[0,0,-1]},SPEEDS={slow:[0.3,0.2,0.5],normal:[0.5,0.25,0.8],fast:[0.6,0.3,1.0]};let SPEED='slow',LIM=SPEEDS[SPEED];
@@ -1641,7 +3276,7 @@ const CLIENT=Math.random().toString(36).slice(2);let ctl={};
 const post=b=>fetch('/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...b,client:CLIENT,console:true})})
  .then(async r=>{if(r.status===409){held.clear();paint();$('dstat').textContent='Someone else is driving. Wait for them to stop.';return}
   if(!r.ok)throw new Error(r.status)}).catch(e=>{$('dstat').textContent='Command failed ('+e.message+'). Is the dashboard still running?'});
-function setArmed(v){armed=v&&allowed;$('armed').checked=armed;held.clear();paint();
+function setArmed(v){armed=v&&allowed&&!DEPLOY;$('armed').checked=armed;held.clear();paint();
  document.querySelectorAll('#pad button,.acts button').forEach(b=>b.disabled=!armed&&b.id!=='bstop');$('avoid').disabled=!armed;
  $('dstat').textContent=armed?'Armed: hold a direction':'Disarmed';$('dstat').className='dstat'+(armed?' live':'')}
 function paint(){document.querySelectorAll('#pad [data-k]').forEach(b=>b.classList.toggle('on',held.has(b.dataset.k)))}
@@ -1650,7 +3285,10 @@ setInterval(()=>{if(!armed)return;
  if(held.size){const v=[0,0,0];held.forEach(k=>DIR[k].forEach((d,i)=>v[i]+=d));const m=v.map((d,i)=>Math.sign(d)*LIM[i]);
   post({move:m});wasMoving=true;$('dstat').textContent=`moving  x=${m[0].toFixed(1)} y=${m[1].toFixed(1)} turn=${m[2].toFixed(1)}`}
  else if(wasMoving){wasMoving=false;$('dstat').textContent='Armed: stopped'}},100);
-addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'&&e.key!==' ')return;const k=e.key.toLowerCase();
+addEventListener('keydown',e=>{
+ // typing in a text box (chat, labels, place names) must never drive the dog: no WASD/QE, no space-STOP, no R/F
+ if(e.target.closest&&e.target.closest('textarea,select,[contenteditable="true"],input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button])'))return;
+ if(e.target.tagName==='INPUT'&&e.key!==' ')return;const k=e.key.toLowerCase();
  if(k===' '){e.preventDefault();stop();return}if(armed&&DIR[k]){e.preventDefault();held.add(k);paint()}
  if(!e.repeat&&(k==='r'||k==='f')){e.preventDefault();look(k==='r'?6:-6)}});
 addEventListener('keyup',e=>{const k=e.key.toLowerCase();if(held.delete(k))paint()});
@@ -1801,42 +3439,118 @@ document.querySelectorAll('main>section').forEach((sec,i)=>{const h=sec.querySel
 const secKey=sec=>sec.dataset.k;
 // redraw every canvas after a panel moves or changes size
 function redrawAll(){plotMap(lastMap,lastPose);if(lastCloud)plotCloud(...lastCloud);plotRPY()}
-// panel sizes: S / M / L buttons on every panel, remembered in this browser
-document.querySelectorAll('main>section').forEach((sec,i)=>{const h=sec.querySelector('h2');if(!h)return;
- const key='go2sz:'+secKey(sec);const base=sec.classList.contains('full')?3:sec.classList.contains('wide')?2:1;
- const set=n=>{sec.classList.remove('full','wide','sz2','sz3');if(n===2)sec.classList.add('sz2');if(n===3)sec.classList.add('sz3');
-  box.querySelectorAll('button').forEach(b=>b.classList.toggle('on',+b.dataset.n===n));setTimeout(redrawAll,0)};
- const box=document.createElement('span');box.className='szc';
- box.innerHTML='<button type="button" data-n="1" title="Narrow panel">S</button><button type="button" data-n="2" title="Two columns wide">M</button><button type="button" data-n="3" title="Full width">L</button>';
- box.addEventListener('click',e=>{const n=+e.target.dataset.n;if(!n)return;set(n);try{localStorage.setItem(key,n)}catch(err){}});
- h.appendChild(box);let n=base;try{n=+(localStorage.getItem(key)||base)}catch(err){}set(n)});
-// panel order: drag the ⠿ handle (mouse or touch) or press ⤒ to move a panel to the top; remembered in this browser
+// Free layout (Oliver, 2026-11-16): panels sit on a 12-column grid with ~40 px rows. Drag a panel by its header bar
+// (not its buttons or inputs) to move it, drag the corner handle to resize; both snap to the grid with a faint outline
+// of the target, and other panels move down out of the way. Saved per browser (go2layout); Reset layout restores the
+// default. Phones (< 700 px): one column, no dragging.
+var FREE=false;
+// every panel's content (all but its header) goes in a .pbody: the body scrolls, the frame keeps the resize handles
+document.querySelectorAll('main>section').forEach(sec=>{const h=sec.querySelector(':scope>h2');if(!h||sec.id==='ctlbar')return;
+ const b=document.createElement('div');b.className='pbody';while(h.nextSibling)b.appendChild(h.nextSibling);sec.appendChild(b)});
 const MAIN=document.querySelector('main'),CTL=$('ctlbar'),panels=()=>[...MAIN.children].filter(s=>s.tagName==='SECTION'&&s!==CTL);
-function saveOrder(){try{localStorage.setItem('go2order',JSON.stringify(panels().map(secKey)))}catch(err){}}
-function placeAll(list){list.forEach(s=>MAIN.appendChild(s));setTimeout(redrawAll,0)}
-(()=>{let saved=null;try{saved=JSON.parse(localStorage.getItem('go2order')||'null')}catch(err){}
- if(!Array.isArray(saved))return;const at=new Map(saved.map((k,i)=>[k,i])),cur=panels();
- // saved panels fill the slots saved panels had by default, in saved order; unknown panels keep their default slot
- const mine=cur.filter(s=>at.has(secKey(s))).sort((a,b)=>at.get(secKey(a))-at.get(secKey(b)));
- placeAll(cur.map(s=>at.has(secKey(s))?mine.shift():s))})();
-function moveTop(sec){MAIN.insertBefore(sec,CTL?CTL.nextSibling:MAIN.firstChild);saveOrder();setTimeout(redrawAll,0);sec.scrollIntoView({block:'nearest',behavior:'smooth'})}
+const COLS=12,GAP=12,LKEY='go2layout';
+let PLAY={},GHOST=null;            // PLAY: key -> {x, y, w, h} as the person left it (the base); shown positions resolve collisions
+const pitch=()=>{const W=MAIN.clientWidth-32,cw=(W-GAP*(COLS-1))/COLS,rh=Math.max(30,Math.min(48,Math.round(W/36)));return {cw,rh,cx:cw+GAP,cy:rh+GAP}};
+function defaults(){const P=pitch(),sky=new Array(COLS).fill(0),out={};
+ panels().forEach(sec=>{const w=sec.classList.contains('full')?12:sec.classList.contains('wide')?8:4;
+  const nat=sec.hidden?200:sec.getBoundingClientRect().height,
+   h=Math.max(sec.querySelector('.fill')?8:3,Math.min(24,Math.ceil((nat+GAP)/P.cy)));   // camera/map/L515: room to fill
+  let best=null;for(let x=0;x<=COLS-w;x++){const y=Math.max(...sky.slice(x,x+w));if(!best||y<best.y)best={x,y}}
+  out[secKey(sec)]={x:best.x,y:best.y,w,h};for(let i=best.x;i<best.x+w;i++)sky[i]=best.y+h});
+ return out}
+const hit=(a,b)=>a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
+function resolve(base,fixed){   // visible panels only; `fixed` (a key, or a Set of keys for a group) keeps its spot, the rest move down until clear (gridstack style)
+ const items=panels().filter(s=>!s.hidden&&base[secKey(s)]).map(s=>({k:secKey(s),...base[secKey(s)]}));
+ const isF=k=>fixed instanceof Set?fixed.has(k):k===fixed;
+ items.sort((a,b)=>isF(b.k)-isF(a.k)||a.y-b.y||a.x-b.x);
+ const placed=[],out={...base};
+ for(const it of items){let c;while((c=placed.find(p=>hit(p,it))))it.y=c.y+c.h;placed.push(it);out[it.k]={x:it.x,y:it.y,w:it.w,h:it.h}}
+ return out}
+function place(sec,r){sec.style.gridColumn=`${r.x+1} / span ${r.w}`;sec.style.gridRow=`${r.y+2} / span ${r.h}`}
+function apply(shown){panels().forEach(s=>{const r=shown[secKey(s)];if(r)place(s,r)})}
+function relayout(){if(FREE){apply(resolve(PLAY,null));MAIN.style.setProperty('--rowh',pitch().rh+'px')}scheduleRedraw()}
+function saveLay(){try{localStorage.setItem(LKEY,JSON.stringify(PLAY))}catch(e){}}
+let rdq=false;function scheduleRedraw(){if(rdq||window.__DRAG)return;rdq=true;requestAnimationFrame(()=>{rdq=false;if(window.__DRAG)return;try{redrawAll()}catch(e){}})}
+function setFree(on){if(on===FREE)return;FREE=on;MAIN.classList.toggle('free',on);
+ if(!on){panels().forEach(s=>{s.style.gridColumn=s.style.gridRow='';s.style.transform=''});scheduleRedraw();return}
+ let saved=null;try{saved=JSON.parse(localStorage.getItem(LKEY)||'null')}catch(e){}
+ const def=defaults();PLAY={};
+ // saved panels keep their spots; panels new since then go below everything
+ let bottom=0;if(saved)panels().forEach(s=>{const r=saved[secKey(s)];if(r){PLAY[secKey(s)]=r;bottom=Math.max(bottom,r.y+r.h)}});
+ panels().forEach(s=>{const k=secKey(s);if(!PLAY[k])PLAY[k]=saved?{...def[k],x:0,y:bottom+def[k].y}:def[k]});
+ relayout()}
+function ghost(r){if(!GHOST){GHOST=document.createElement('div');GHOST.className='lghost';MAIN.appendChild(GHOST)}
+ if(!r){GHOST.hidden=true;return}GHOST.hidden=false;place(GHOST,r)}
+const NODRAG='button,input,select,textarea,label,a,summary,[contenteditable],iframe,canvas';
+// 12-02 (Oliver): select several panels and move them together. Drag across empty space (between or below the
+// panels) to box-select; Shift/Ctrl-click a header to add or remove one; click empty space or Esc to clear.
+let SEL=new Set();
+const secByKey=k=>panels().find(s=>secKey(s)===k);
+function showSel(){panels().forEach(s=>s.classList.toggle('psel',SEL.has(secKey(s))));
+ const n=$('selnote');if(n){n.hidden=SEL.size<2;n.textContent=`${SEL.size} panels selected: drag any of their headers to move them together · Esc clears`}}
+addEventListener('keydown',e=>{if(e.key==='Escape'&&SEL.size){SEL.clear();showSel()}});
+(()=>{let b=null;const band=document.createElement('div');band.className='selband';band.hidden=true;document.body.appendChild(band);
+ MAIN.addEventListener('pointerdown',e=>{if(!FREE||e.button||e.target!==MAIN)return;
+  b={x0:e.clientX,y0:e.clientY,add:e.shiftKey||e.ctrlKey||e.metaKey,prev:new Set(SEL),moved:false};MAIN.setPointerCapture(e.pointerId);e.preventDefault()});
+ MAIN.addEventListener('pointermove',e=>{if(!b)return;const x1=Math.min(b.x0,e.clientX),y1=Math.min(b.y0,e.clientY),x2=Math.max(b.x0,e.clientX),y2=Math.max(b.y0,e.clientY);
+  if(!b.moved&&x2-x1<4&&y2-y1<4)return;b.moved=true;
+  Object.assign(band.style,{left:x1+'px',top:y1+'px',width:(x2-x1)+'px',height:(y2-y1)+'px'});band.hidden=false;
+  SEL=new Set(b.add?b.prev:[]);panels().forEach(s=>{if(s.hidden)return;const r=s.getBoundingClientRect();
+   if(r.left<x2&&r.right>x1&&r.top<y2&&r.bottom>y1)SEL.add(secKey(s))});showSel()});
+ const fin=()=>{if(!b)return;if(!b.moved&&!b.add){SEL.clear();showSel()}b=null;band.hidden=true};
+ MAIN.addEventListener('pointerup',fin);MAIN.addEventListener('pointercancel',fin)})();
 panels().forEach(sec=>{const h=sec.querySelector('h2');if(!h)return;
- const g=document.createElement('i');g.className='grip';g.textContent='⠿';g.title='Drag to move this panel';h.insertBefore(g,h.firstChild);
- const top=document.createElement('button');top.type='button';top.textContent='⤒';top.title='Move this panel to the top';
- top.addEventListener('click',()=>moveTop(sec));const box=h.querySelector('.szc');(box||h).appendChild(top);
- let drag=null;
- g.addEventListener('pointerdown',e=>{if(e.button)return;e.preventDefault();g.setPointerCapture(e.pointerId);drag={last:null};sec.classList.add('dragging');document.body.classList.add('dragging')});
- g.addEventListener('pointermove',e=>{if(!drag)return;
+ h.classList.add('draghd');h.title='Drag to move this panel · Shift-click to select several, or drag across empty space';
+ const rz=document.createElement('i');rz.className='rsz';rz.title='Drag to resize';
+ const er=document.createElement('i');er.className='rsz-r';er.title='Drag to change the width';
+ const eb=document.createElement('i');eb.className='rsz-b';eb.title='Drag to change the height';sec.append(er,eb,rz);
+ let d=null;
+ const start=(e,mode)=>{if(!FREE||e.button)return;if(mode==='move'&&e.target.closest(NODRAG))return;
+  const k=secKey(sec);
+  if(mode==='move'&&(e.shiftKey||e.ctrlKey||e.metaKey)){SEL.has(k)?SEL.delete(k):SEL.add(k);showSel();e.preventDefault();e.stopPropagation();return}
+  if(mode==='move'&&SEL.size&&!SEL.has(k)){SEL.clear();showSel()}
+  const all=resolve(PLAY,null),r=all[k];d={mode,k,x0:e.clientX,y0:e.clientY,r0:{...r},base:{...PLAY},cur:{...r},moved:false};
+  if(mode==='move'&&SEL.size>1&&SEL.has(k)){d.group=[...SEL].filter(q=>all[q]);d.g0=Object.fromEntries(d.group.map(q=>[q,{...all[q]}]));d.gd={dx:0,dy:0}}
+  e.currentTarget.setPointerCapture(e.pointerId);e.preventDefault();e.stopPropagation()};
+ const move=e=>{if(!d)return;const P=pitch(),dx=e.clientX-d.x0,dy=e.clientY-d.y0;
+  if(!d.moved&&Math.hypot(dx,dy)<4)return;
+  if(!d.moved){d.moved=true;window.__DRAG=true;sec.classList.add('dragging');document.body.classList.add('dragging');
+   if(d.group)d.group.forEach(q=>{const s2=secByKey(q);s2&&s2.classList.add('dragging')})}
+  if(d.group){const g=Object.values(d.g0),mnx=Math.min(...g.map(q=>q.x)),mxx=Math.max(...g.map(q=>q.x+q.w)),mny=Math.min(...g.map(q=>q.y));
+   d.gd={dx:Math.max(-mnx,Math.min(COLS-mxx,Math.round(dx/P.cx))),dy:Math.max(-mny,Math.round(dy/P.cy))};
+   d.group.forEach(q=>{const s2=secByKey(q);if(s2)s2.style.transform=`translate(${dx}px,${dy}px)`});
+   if(e.clientY<50)scrollBy(0,-18);else if(e.clientY>innerHeight-50)scrollBy(0,18);
+   ghost({...d.g0[d.k],x:d.g0[d.k].x+d.gd.dx,y:d.g0[d.k].y+d.gd.dy});return}
+  const r={...d.r0};
+  if(d.mode==='move'){r.x=Math.max(0,Math.min(COLS-r.w,Math.round(d.r0.x+dx/P.cx)));r.y=Math.max(0,Math.round(d.r0.y+dy/P.cy));sec.style.transform=`translate(${dx}px,${dy}px)`}
+  else{if(d.mode!=='h')r.w=Math.max(2,Math.min(COLS-r.x,Math.round(d.r0.w+dx/P.cx)));
+   if(d.mode!=='w')r.h=Math.max(2,Math.round(d.r0.h+dy/P.cy))}  // size applied on drop
   if(e.clientY<50)scrollBy(0,-18);else if(e.clientY>innerHeight-50)scrollBy(0,18);
-  const el=document.elementFromPoint(e.clientX,e.clientY),t=el&&el.closest('main>section');
-  if(!t||t===sec||t===CTL||t.parentNode!==MAIN){drag.last=t;return}if(t===drag.last)return;drag.last=t;
-  // moving down the list: land after the target; moving up: land before it (snaps to that grid slot)
-  const ps=panels();MAIN.insertBefore(sec,ps.indexOf(sec)<ps.indexOf(t)?t.nextSibling:t)});
- const end=()=>{if(!drag)return;drag=null;sec.classList.remove('dragging');document.body.classList.remove('dragging');saveOrder();setTimeout(redrawAll,0)};
- g.addEventListener('pointerup',end);g.addEventListener('pointercancel',end);g.addEventListener('lostpointercapture',end)});
-$('resetlayout').addEventListener('click',()=>{try{const ks=[];for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k==='go2order'||k.startsWith('go2sz:'))ks.push(k)}
- ks.forEach(k=>localStorage.removeItem(k))}catch(err){}location.reload()});
-addEventListener('resize',redrawAll);
+  if(r.x===d.cur.x&&r.y===d.cur.y&&r.w===d.cur.w&&r.h===d.cur.h&&GHOST&&!GHOST.hidden)return;
+  d.cur=r;ghost(r)};       // only the snap outline moves during a drag (no panel resizes, no redraws: no flicker)
+ const end=()=>{if(!d)return;const dd=d;d=null;if(!dd.moved)window.__DRAG=false;sec.style.transform='';sec.classList.remove('dragging');document.body.classList.remove('dragging');ghost(null);
+  if(dd.group)dd.group.forEach(q=>{const s2=secByKey(q);if(s2){s2.style.transform='';s2.classList.remove('dragging')}});
+  if(!dd.moved)return;
+  if(dd.group){const nb={...dd.base};dd.group.forEach(q=>{nb[q]={...dd.g0[q],x:dd.g0[q].x+dd.gd.dx,y:dd.g0[q].y+dd.gd.dy}});PLAY=resolve(nb,new Set(dd.group))}
+  else PLAY=resolve({...dd.base,[dd.k]:dd.cur},dd.k);saveLay();
+  window.__DRAG=false;window.__ROQUIET=performance.now()+300;apply(resolve(PLAY,null));
+  // one redraw with the latest data once the new sizes are laid out
+  requestAnimationFrame(()=>{const p=PENDING;PENDING=null;try{if(p)render(p);else redrawAll()}catch(e){}})};
+ h.addEventListener('pointerdown',e=>start(e,'move'));rz.addEventListener('pointerdown',e=>start(e,'size'));
+ er.addEventListener('pointerdown',e=>start(e,'w'));eb.addEventListener('pointerdown',e=>start(e,'h'));
+ [h,rz,er,eb].forEach(el=>{el.addEventListener('pointermove',move);el.addEventListener('pointerup',end);el.addEventListener('pointercancel',end)})});
+// panels that appear or disappear (agent photos, suggestions) re-flow; canvases redraw when their panel changes size
+// (render() sets .hidden on every /events message; setting it fires a mutation even when unchanged, which used to
+// relayout and redraw everything 10 times a second: only react when a panel really appeared or disappeared)
+const VIS=new Map(panels().map(s=>[s,s.hidden]));
+const MO=new MutationObserver(()=>{let ch=false;panels().forEach(s=>{if(VIS.get(s)!==s.hidden){VIS.set(s,s.hidden);ch=true}});if(ch&&FREE)relayout()});
+panels().forEach(s=>MO.observe(s,{attributes:true,attributeFilter:['hidden']}));
+const RO=new ResizeObserver(()=>{if(performance.now()<(window.__ROQUIET||0))return;scheduleRedraw()});['map','cloud','rpyplot'].forEach(id=>$(id)&&RO.observe($(id)));
+const wide=()=>innerWidth>=700;
+addEventListener('resize',()=>{setFree(wide());relayout()});
+setFree(wide());
+$('resetlayout').addEventListener('click',()=>{try{['go2layout','go2order'].forEach(k=>localStorage.removeItem(k));
+ for(let i=localStorage.length-1;i>=0;i--){const k=localStorage.key(i);if(k&&k.startsWith('go2sz:'))localStorage.removeItem(k)}}catch(err){}location.reload()});
 $('map').addEventListener('click',async e=>{if(!mapXf||PLACING||Date.now()-PLACED<500)return;
  const {x,y,inside}=mapAt(e);if(!inside)return;
  if(LBLPICK){lblPick(false);lblNear(x,y);return}
@@ -2136,22 +3850,64 @@ document.querySelectorAll('[data-map]').forEach(b=>b.addEventListener('click',as
 </script></body></html>"""
 
 
+def auto_rec_signals():
+    """What AutoRecorder.tick needs from the live console."""
+    now = time.time()
+    with lock:
+        st, odom, state = latest["stamps"], latest["odom"], latest["state"]
+        sig = {"state_age": now - st.get("state", 0.0), "camera_age": now - st.get("camera", 0.0),
+               "vel": odom["vel"] if odom and now - st.get("odom", 0.0) < 2.0 else None,
+               "body_height": state["body_height"] if state and now - st.get("state", 0.0) < 2.0 else None}
+    sig["cmd_age"] = time.monotonic() - NODE.last_cmd
+    sig["l515_live"] = L515.st["online"]
+    try:
+        sig["free_gb"] = REC.free_gb()
+    except OSError:
+        sig["free_gb"] = None
+    return sig
+
+
+def auto_rec_loop():
+    while True:
+        time.sleep(1.0)
+        try:
+            AUTO.tick(time.time(), auto_rec_signals(), snapshot)
+        except Exception as e:      # never let the recorder take the console down
+            print(f"[autorec] tick failed: {e!r}", flush=True)
+
+
 def main():
     rclpy.init()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # rclpy otherwise swallows SIGTERM
+    atexit.register(stop_at_exit, "console exiting")
     global NODE
     node = NODE = Collector()
     global AG, MAPPER, TRAIL, MARKERS, EXAMPLES, HIST
-    AG = Agents(node, latest, lock, full)
+    AG = Agents(node, latest, lock, blurred)
     MAPPER = Mapper("/maps", os.environ.get("MAP_NAME", "lab"))
     TRAIL = Trail("/maps", os.environ.get("MAP_NAME", "lab"))
+    global KEEPOUT
+    KEEPOUT = go2_patrol.Keepout("/maps", os.environ.get("MAP_NAME", "lab"))
     MARKERS = Markers(full, lock)
+    global PATROLS
+
+    def motors():
+        with lock:
+            return latest["motors"], time.time() - latest["stamps"].get("motors", 0)
+    PATROLS = go2_patrol.Patrols(AG, KEEPOUT, "/maps", os.environ.get("MAP_NAME", "lab"), {
+        "battery": battery, "motors": motors, "deploying": lambda: DEPLOYING, "presets": lambda: SPEEDS,
+        "markers": lambda: MARKERS.snapshot() if MARKERS else None})
     global MARKER_TABLE
     MARKER_TABLE = MarkerTable("/maps", os.environ.get("MAP_NAME", "lab"), log=lambda m: print(m, flush=True))
     EXAMPLES = Examples("/maps", os.environ.get("MAP_NAME", "lab"), MAPPER, TRAIL)
     AG.mapper, AG.planner = MAPPER, Planner(MAPPER)
+    AG.tag_lineup = tag_lineup_for_agent
     AG.planner.fail_log = os.path.join("/maps", f"{os.environ.get('MAP_NAME', 'lab')}_nav_failures.jsonl")
+    PATROLS.start_monitor()
     threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
+    L515.start()
+    AUTO.recover()
+    threading.Thread(target=auto_rec_loop, daemon=True).start()
     HIST = History("/maps", os.environ.get("MAP_NAME", "lab"), sample_from(latest, lock, MAPPER, AG, MARKERS, battery))
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
@@ -2161,6 +3917,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        stop_at_exit("console shutting down")     # first: the dog keeps its last velocity otherwise
+        AUTO.shutdown()
         REC.stop()
         MAPPER.autosave(latest["odom"])
         MAPPER.save_session(latest["odom"])

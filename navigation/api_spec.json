@@ -16,7 +16,8 @@
    "go_to",
    "look",
    "posture",
-   "relocalize"
+   "relocalize",
+   "back_out"
   ],
   "AGENT_LEASE_S": 60.0,
   "ALIGN_OK": 0.5,
@@ -419,6 +420,67 @@
     "t": "number",
     "localization_notice?": "object",
     "photos": "array"
+   },
+   "fields": {
+    "result": "string: done | blocked | no_route | timeout | aborted | refused | error",
+    "stop_reason": "string: one word to branch on (see stop_reasons)",
+    "reason": "string: why it did not finish (all but done)",
+    "odom": "object|null: {x, y, yaw (rad)} in the odom frame at the end",
+    "map_pose": "object|null: {x, y, yaw (rad)} on the map at the end (5 Hz copy)",
+    "fit": "number|null: loc.track_fit at the end (about 0.75-0.9 when placed right)",
+    "lost": "bool: loc.lost at the end",
+    "suspect": "bool: loc.suspect at the end (advisory, see notes.localization)",
+    "t": "number: unix time of the reply",
+    "localization_notice": "object: line-up events since this client's previous call (see notes.localization_notice)"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/agent/back_out",
+   "for_agents": true,
+   "needs_claim": true,
+   "tool": true,
+   "blocks": true,
+   "latency": "about 1 s + m / 0.2 m/s",
+   "summary": "Reverse along the dog's own trail (the way it walked in) by m metres, clamped to 1.0 m and the patrol's reverse left, at 0.2 m/s, steering to stay on the trail. The saved map is not asked (the lane was just walked); stops blocked (obstacle) if a live cell appears within the body's half width 0.155 + 0.03 m of the rest of the trail, or stuck on no progress. Refused (no motion) with why.code no_trail | off_trail (use move m<0), trail_heading (turn why.turn_deg first), reverse_budget. Since 12-01.",
+   "params": {
+    "client": {
+     "type": "string",
+     "required": true,
+     "text": "who you are; owner and log use it. Use the same one for every call"
+    },
+    "timeout_s": {
+     "type": "number",
+     "units": "s",
+     "default": 30,
+     "text": "the call gives up with result timeout after this long"
+    },
+    "note": {
+     "type": "string",
+     "text": "what you are doing and why (shown on the console, kept with photos, 2000 chars)"
+    },
+    "m": {
+     "type": "number",
+     "units": "m",
+     "default": 0.5,
+     "text": "how far back along the trail"
+    }
+   },
+   "returns": {
+    "result": "string",
+    "stop_reason": "string",
+    "reason?": "string",
+    "odom": "object|null",
+    "map_pose": "object|null",
+    "fit": "number|null",
+    "lost": "bool",
+    "suspect": "bool",
+    "t": "number",
+    "localization_notice?": "object",
+    "moved_m": "number",
+    "trail_m": "number",
+    "asked_m": "number",
+    "why?": "object"
    },
    "fields": {
     "result": "string: done | blocked | no_route | timeout | aborted | refused | error",

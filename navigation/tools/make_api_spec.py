@@ -141,6 +141,15 @@ ENDPOINTS = [
          {"m": {"type": "number", "units": "m", "required": True, "clamp": "{MOVE_CLAMP}", "frame": "body: + forward"},
           "timeout_s": TIMEOUT},
          {"moved_m": "number", "side?": "string"}, True, "about 1 s + m / 0.5 m/s"),
+    tool("/agent/back_out", "Reverse along the dog's own trail (the way it walked in) by m metres, clamped to "
+         "{MAX_BACK_M} m and the patrol's reverse left, at {BACK_SPEED} m/s, steering to stay on the trail. The saved map "
+         "is not asked (the lane was just walked); stops blocked (obstacle) if a live cell appears within the body's "
+         "half width {BODY_HW} + {TRAIL_NEW_M} m of the rest of the trail, or stuck on no progress. Refused (no motion) "
+         "with why.code no_trail | off_trail (use move m<0), trail_heading (turn why.turn_deg first), reverse_budget.",
+         {"m": {"type": "number", "units": "m", "default": 0.5, "text": "how far back along the trail"},
+          "timeout_s": TIMEOUT},
+         {"moved_m": "number (negative)", "trail_m": "number", "asked_m": "number", "why?": "object"}, True,
+         "about 1 s + m / 0.2 m/s"),
     tool("/agent/turn", "Turn in place by deg (+ = left, counter-clockwise seen from above; - = right), clamped to "
          "±{MAX_TURN_DEG}. Turns at {TURN_SPEED} rad/s with a small forward/back rock, stops early for the overshoot, "
          "corrects once if more than 5 degrees off, then re-plants the feet. turned_deg is what odometry measured. "

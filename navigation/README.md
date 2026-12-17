@@ -28,6 +28,102 @@ docker exec -d go2_test bash -c "source /opt/ros/humble/setup.bash && source /ro
   && exec python3 /root/go2_dashboard.py 8080 > /tmp/dash.log 2>&1"
 ```
 
+## Automatic run recording
+
+Since 2026-11-15 the console records every session with the dog by itself (Oliver's request, board #50). It starts
+when the console has both `/go2_states` and camera frames after a connect, and stops when the dog disconnects (no
+state for 15 s), after 4 min with no motion and no commands (standing or lying; `GO2_AUTO_REC_IDLE_S`), or cleanly
+when free disk falls below 45 GB (it won't start below 50 GB). Activity or a reconnect starts a new session.
+Each session is `~/oliver/go2_recordings/auto_YYYYMMDD_HHMMSS/` with `bag/` (camera as full-size JPEG on
+`/camera/image_raw/compressed`, `/camera/camera_info`, `/point_cloud2`, `/odom`, `/imu`, `/tf`, `/tf_static`,
+`/joint_states`, `/go2_states`; zstd per message, about 4 GB/hour) and `events.jsonl` (console state once a second,
+line-up events, agent calls; no driver identity). `auto_index.jsonl` in that folder has one line per session
+(start, end, reason, bytes). The page shows **auto recording** in its header; `/state.json` has `rec.auto`.
+Stop recording during an auto session ends it and pauses auto recording until the dog reconnects; Record is
+refused while an auto session runs. Off switch: start the console with `docker exec -e GO2_AUTO_REC=0 ...`.
+
+Since 2026-11-16 auto sessions also record the RealSense L515 when its bridge (`~/oliver/l515_go2_pi4_bridge`) is
+publishing: `/go2/l515/color/image_raw/compressed`, `/go2/l515/color/camera_info`, `/go2/l515/depth/image_raw` (raw
+16-bit mm) and `/go2/l515/depth/camera_info` (not `/go2/l515/points` or the raw colour image: both rebuild from these).
+The topics are always listed; `ros2 bag record` picks each up when it appears, so an L515 that is off (or starts
+mid-session) neither blocks nor delays the Go2 topics, and is simply absent from the bag. Measured: depth 614 KB ->
+~207 KB per frame with zstd at ~8 Hz, colour ~46 KB: about +7.6 GB/hour, so ~12 GB/hour per session with the L515
+(~13 at its 10 Hz max). Each `auto_index.jsonl` line now also has `topics_recorded`, `msg_counts` (from the bag's
+metadata) and `l515` (true if any L515 message was saved). The manual Record settings have an L515 group.
+Panels (2026-11-16): free layout on a 12-column grid with ~40 px rows; drag a panel by its header bar to move it,
+drag the bottom-right corner to resize; both snap, other panels move down out of the way; saved per browser
+(`go2layout` in localStorage), **Reset layout** restores the default; phones get one column. The L515 panel now
+embeds the bridge's own page (colour, depth, 3-D point cloud preview) proxied at `/l515/` (one port).
+Background tabs close their `/events` stream and pause image loops: browsers allow 6 connections per host:port, so six
+console tabs used to starve everything else. "waiting for L515 frames…" stuck on screen was a CSS bug
+(`display:grid` on the placeholder beat its `hidden` attribute).
+The page has an **L515 depth camera** panel (colour + colourised depth at ~4 Hz, fps and frame age, "L515 offline"
+when the bridge or Pi is off), proxied through the console (`/l515/color.jpg`, `/l515/depth.jpg`) so port 8080 is
+enough; `/state.json` has `l515 {online, fps, age_s, bridge}`.
+
+**Line up again uses a marker first** (2026-11-16, Oliver: localization fixes must use vision). If a surveyed marker
+is in the detector's latest frame (< 2 s old; fix_ok, not held, ambig < 0.5, <= 30° off face-on, <= 2.5 m), the dog's
+map pose comes from the best one (most face-on, then nearest; median of several, spread reported): heading = facing
+- 180° + yaw_deg (sign checked on 185 logged tag-A sightings). The lidar then refines within 0.5 m / 10° of it; if it
+can't confirm there (no map, low score, worse fit), the marker pose is applied as is and the status says so. With no
+usable marker it falls back to the whole-map lidar line-up and the status says why (`no marker in view`, or per tag:
+unsurveyed, oblique, far, ambiguous, unsteady). Events: `marker_lineup` (`via: "marker"`, `marker`, `marker_id`,
+`fit_before`, `fit_marker`, `fit_after`, `lidar_refined`, `lidar_note`) or `auto_align` with `via: "lidar"`.
+**Set dog position uses markers too** (2026-11-16): the click only narrows the region. With a usable marker in view
+the marker line-up above runs; if it puts the dog more than 1.5 m from the click (or > 45° from a dragged arrow) it is
+still used and the status leads with the conflict ("tag B puts the dog 2.3 m from your click; used tag B"). Without one,
+the lidar's line-ups within 0.75 m of the click are filtered to good-enough fits (score >= 0.3 and within 0.10 of the
+best there; inside the arrow's ±45°) and the one closest to the click (+0.5 m per rad off the arrow) is applied; if none
+passes, the position is left unchanged and the status says so. Events: `marker_lineup` with `clicked`, `click_dist_m`,
+`click_conflict`, or `hand_placement` with `via: "lidar"`, `click_dist_m`, `score`, `best_score`, `n_good`.
+
+**Dog status** (2026-11-16): the header shows **DOG OFF** (odom over 10 s old), **IDLE** (no motion, posture change or
+command for 30 s) or **ACTIVE**, plus L515 online/offline/asleep; `/state.json` and `/events` have
+`dog_status {state, for_s, odom_age_s, idle_s}`. `POST /watchdog` (localhost only) stores go2_watchdog.py's JSON, shown
+as `watchdog` and as "watchdog: <last_action>" in the header.
+
+**Marker line-ups refuse a tag that clashes** with a confident lidar pose (track/fresh fit >= 0.7, not lost or suspect)
+by more than 1.5 m, and fall back to the lidar with the reason. Found 2026-11-16: the marker table lists detector id 3
+("D") as `tag_C` at (-6.08, 1.33); D's sightings put it at (0.60, 2.53), next to the table's `tag_D` (id 4).
+Lidar snapping of tag sightings (`tools/marker_snap_eval/`) was evaluated on 418 logged sightings and is not enabled:
+it did not reduce the spread of implied tag positions for any tag.
+
+**Ask the dog** (2026-11-17): a chat panel (top of the page on phones) talks to a Claude agent that has only the
+robot tools. `go2_agent_chat.py` runs on the HOST (the console's container has no claude CLI) on 127.0.0.1:8091 and
+starts `claude -p` with exactly `go2_claude.sh`'s restrictions (`--strict-mcp-config` go2 MCP only,
+`--allowedTools "mcp__go2__*"`, Bash/Edit/Write/Web/Task disallowed, `go2_claude/prompt.md` + a chat note); the
+prompt goes in on stdin; follow-ups `--resume` the claude session. One run at a time (409 busy). The console proxies
+`/agentchat/*` to it (lab network only; new chats refused while deploying). Stop kills the run's process group and
+STOPs the dog. The console's agent rules still apply: when a person holds control, agents are locked out until
+Hand back (the panel says so). Log: `~/oliver/logs/agent_chat/YYYYMMDD.jsonl`. Start: `cd ~/oliver && nohup
+/usr/bin/python3 go2_agent_chat.py >/dev/null 2>&1 &` (and `@reboot sleep 60 && cd /home/nesl/oliver &&
+/usr/bin/python3 go2_agent_chat.py >/dev/null 2>&1` in crontab).
+
+**Motor temperatures** (2026-11-18, after the dog collapsed by itself standing still, most likely motor over-temperature
+protection): `patch_driver_motor_temps.sh` makes the driver publish `/go2/motor_temps` (std_msgs/String JSON, <= 4 Hz:
+`temps` [12 degC], `lost`, `reserve`, `order` FL/FR/RL/RR x hip/thigh/calf, the `/joint_states` order; the dog's own order
+is FR, FL, RR, RL) and saves the first raw motor entry to `/tmp/go2_motor_fields.json` in the container. Like the battery
+patch it edits the driver inside `go2_test`: it survives `docker restart` but not `docker rm`; after recreating the
+container run it again and restart the driver (dog off or idle). `--undo` removes it exactly. The console puts
+`motors {temps, max, hottest, legs, err, level, stale}` in `/state.json`/`/events`, shows a **Motors** chip (tap: per-leg
+max) and, at >= 60 degC (amber) / >= 70 degC (red), a banner "Motors hot (FR calf 68 °C): lie the dog down to let it cool"
+with a Lie down button (only on a person's click). Neither the Unitree SDK nor the driver documents the Go2's motor
+temperature limits, so 60/70 are our own choice. The topic is auto-recorded and in the manual "pose" group.
+
+## Deploying the console (always `~/oliver/deploy_console.sh [git-ref]`)
+
+Since 2026-11-16 (the dog kept walking when the console was killed mid-move): the driver has **no command timeout**
+and the dog keeps the last obstacle-avoid Move velocity, so the console stops the dog itself. Its SIGTERM/SIGINT/exit
+path first sends what STOP does (agents interrupted, avoid-zero move, StopMove, zero Twist) 4 times over 0.3 s, then
+closes the auto session. `deploy_console.sh` takes `navigation/go2_dashboard.py` and `go2_mapper.py` from the git
+ref (default HEAD; commit first), POSTs `/deploying` (localhost only: stops the dog, every motion request from people
+and agents gets 503 "console is deploying", `/state.json` and `/events` carry `deploying {t, msg}`, the page shows a
+full-screen overlay), checks odom speed and re-sends STOP, copies the files into `go2_test` (and `~/oliver`), SIGTERMs
+the console by PID, starts it like `run_go2_keys.sh` and prints the new `boot_id`, L515 and auto-recording state.
+It never restarts the driver or the container. Pages reload themselves on a new `boot_id` or when the console comes
+back after being down. Older consoles without `/deploying` get a STOP and, after they exit, a StopMove straight to
+the driver.
+
 ## Files
 
 | file | what |
